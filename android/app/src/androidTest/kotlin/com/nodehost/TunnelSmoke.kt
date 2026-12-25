@@ -31,6 +31,20 @@ class TunnelSmoke : Instrumentation() {
         try {
             manager = Manager.get(targetContext)
             when (args.getString("suite")) {
+                "packages" -> PackageSmoke(this, manager, fixture("basic", "server.js", 19350)).run()
+                "packages-ui-create" -> {
+                    val id = fixture("basic", "server.js", 19351)
+                    task { manager.update(id, mapOf("name" to "NodeHost disposable package UI fixture")) }
+                    report.putString("fixtureProjectId", id)
+                    created.remove(id)
+                }
+                "packages-ui-remove" -> {
+                    val id = requireNotNull(args.getString("fixtureId"))
+                    task {
+                        check(manager.list().single { it["id"] == id }["name"] == "NodeHost disposable package UI fixture")
+                        manager.remove(id)
+                    }
+                }
                 "advanced" -> AdvancedSmoke(this, manager).run()
                 "files" -> FileSmoke(this, manager, fixture("basic", "server.js", 19310)).run()
                 "files-ui-create" -> {

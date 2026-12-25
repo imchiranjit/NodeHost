@@ -27,7 +27,10 @@ interface DependencyDao {
     fun interrupt()
 }
 
-class DependencyManager(private val dao: DependencyDao, private val runtime: RuntimeManager) {
+class DependencyManager(
+    private val dao: DependencyDao, private val runtime: RuntimeManager,
+    private val registryIdentity: (String) -> String? = { null },
+) {
     fun current(id: String, source: File, legacy: String): DependencyRow {
         val row = dao.get(id)
         if (row?.status in setOf("INSTALLING", "FAILED", "CANCELLED")) return requireNotNull(row)
@@ -42,8 +45,9 @@ class DependencyManager(private val dao: DependencyDao, private val runtime: Run
         if (!File(source, "node_modules").isDirectory) {
             return DependencyRow(id, if (row?.status == "READY") "STALE" else "NEEDS_INSTALL", null, row?.jobId, "node_modules missing")
         }
-        val fingerprint = fingerprint(source)
-        if (runtime.identity() == legacyNode && runtime.npmIdentity() == legacyNpm &&
+        val registry = registryIdentity(id)
+        val fingerprint = fingerprint(source, projectId = id)
+        if (registry == null && runtime.identity() == legacyNode && runtime.npmIdentity() == legacyNpm &&
             File(source, "node_modules/.package-lock.json").isFile && !File(source, ".npmrc").exists() &&
             ((row == null && legacy == "READY") || row?.fingerprint == fingerprint(source, oldFormat = true))) {
             return DependencyRow(id, "READY", fingerprint, row?.jobId, null).also(dao::put)
@@ -55,24 +59,25 @@ class DependencyManager(private val dao: DependencyDao, private val runtime: Run
         }
     }
 
-    fun fingerprint(source: File, oldFormat: Boolean = false): String {
+    fun fingerprint(source: File, oldFormat: Boolean = false, projectId: String? = null): String {
         val inputs = listOf("package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc").map { name ->
             val file = File(source, name)
             if (file.isFile) file.inputStream().use(RuntimeManager::hash) else "-"
         } + listOf(runtime.identity()) + (if (oldFormat) emptyList() else listOf(runtime.npmIdentity())) +
             listOf("node=26.13.0", "npm=11.6.2", android.os.Build.SUPPORTED_ABIS.first(),
                 if (oldFormat) "ignore-scripts,include=dev" else "ignore-scripts,include=dev,strict-ssl=true")
-        return RuntimeManager.hash(inputs.joinToString("\n").byteInputStream())
+        val configuration = projectId?.let(registryIdentity)
+        return RuntimeManager.hash((inputs + listOfNotNull(configuration)).joinToString("\n").byteInputStream())
     }
 
     fun invalidate(id: String) = dao.put(DependencyRow(id, "STALE", null, null, "Dependency inputs changed"))
 
     fun begin(id: String, job: String) = dao.put(DependencyRow(id, "INSTALLING", null, job, null))
 
-    fun finish(id: String, job: String, source: File, code: Int?, cancelled: Boolean) {
+    fun finish(id: String, job: String, source: File, code: Int?, cancelled: Boolean, verifiedFingerprint: String? = null) {
         val state = when {
             cancelled -> DependencyRow(id, "CANCELLED", null, job, "Installation cancelled")
-            code == 0 -> DependencyRow(id, "READY", fingerprint(source), job, null)
+            code == 0 -> DependencyRow(id, "READY", verifiedFingerprint ?: fingerprint(source, projectId = id), job, null)
             else -> DependencyRow(id, "FAILED", null, job, "npm exited with code ${code ?: "unavailable"}")
         }
         dao.put(state)

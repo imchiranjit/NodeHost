@@ -1,6 +1,9 @@
 package com.nodehost
 
 import android.content.Intent
+import com.nodehost.packages.PackageFailure
+import com.nodehost.packages.PackageManager
+import com.nodehost.packages.PackageInspection
 import android.app.Activity
 import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
@@ -193,6 +196,42 @@ class MainActivity : FlutterActivity() {
                     } catch (error: Exception) {
                         manager.events.emit("job.finished", payload = mapOf("jobId" to job, "status" to "FAILED"))
                         runOnUiThread { result.error("IMPORT_FAILED", error.message ?: "Could not read ZIP", null) }
+                    }
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method.startsWith("packages.")) {
+                val method = call.method.removePrefix("packages.")
+                if (method == "openLink") {
+                    val url = PackageInspection.safeLink(args["url"] as? String)
+                    if (url == null || args["confirmed"] != true) result.error("INVALID_ARGUMENT", "Choose an HTTPS link to open.", null)
+                    else try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        result.success(null)
+                    } catch (_: Exception) {
+                        result.error("UNAVAILABLE", "No browser could open this link.", null)
+                    }
+                    return@setMethodCallHandler
+                }
+                if (method in PackageManager.actions) {
+                    try { startForegroundService(Intent(this, HostingService::class.java)) }
+                    catch (_: Exception) {
+                        result.error("SERVICE", "Android could not start the hosting service.", null)
+                        return@setMethodCallHandler
+                    }
+                }
+                fun respond(outcome: Result<Any?>) = runOnUiThread {
+                    outcome.fold(result::success) { error ->
+                        val failure = error as? PackageFailure
+                        val message = failure?.message ?: "The package request could not be completed."
+                        result.error(failure?.code ?: "PACKAGE_OPERATION_FAILED", message, null)
+                    }
+                }
+                manager.work.execute {
+                    try {
+                        manager.packageCommand(method, args["projectId"] as? String ?: "", args, ::respond)
+                    } catch (error: Exception) {
+                        respond(Result.failure(error))
                     }
                 }
                 return@setMethodCallHandler

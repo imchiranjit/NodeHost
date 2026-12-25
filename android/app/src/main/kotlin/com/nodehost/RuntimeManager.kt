@@ -70,6 +70,7 @@ class RuntimeManager(private val context: Context, base: File) {
         checkedNative = true
     }
 
+    @Synchronized
     fun npm(repair: Boolean = false): File {
         checkNode()
         if (!repair) verifiedNpm?.let { if (it.isFile && File(it.parentFile!!.parentFile!!.parentFile!!, ".complete").isFile) return it }

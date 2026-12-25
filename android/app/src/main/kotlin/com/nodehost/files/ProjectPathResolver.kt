@@ -33,7 +33,7 @@ internal class ProjectPathResolver(private val root: File) {
 
         fun protected(name: String) = name in reserved || name.startsWith(".nh-")
         fun dependency(path: String) = "node_modules" in path.split('/')
-        fun sourceSecret(name: String) = name == ".env" || name.startsWith(".env.")
+        fun sourceSecret(name: String) = name == ".env" || name.startsWith(".env.") || name == ".npmrc"
         fun join(parent: String, name: String) = if (parent.isEmpty()) name else "$parent/$name"
         fun stat(file: File): StructStat? = try {
             Os.lstat(file.path)
