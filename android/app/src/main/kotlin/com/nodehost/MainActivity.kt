@@ -18,6 +18,23 @@ class MainActivity : FlutterActivity() {
     private var stream: EventChannel? = null
     private var streamHandler: EventChannel.StreamHandler? = null
     private var picker: MethodChannel.Result? = null
+    private var fileSelection: Pair<String, Boolean>? = null
+    private data class FileGrant(val project: String, val uri: String, val write: Boolean, val expires: Long)
+    private val fileGrants = ArrayDeque<FileGrant>()
+
+    private fun rememberFileGrants(uris: List<String>) {
+        val (project, write) = fileSelection ?: return
+        val expires = android.os.SystemClock.elapsedRealtime() + 600000
+        uris.take(200).forEach { fileGrants.addLast(FileGrant(project, it, write, expires)) }
+        while (fileGrants.size > 400) fileGrants.removeFirst()
+    }
+
+    private fun hasFileGrant(project: String, value: Any?, write: Boolean): Boolean =
+        value is String && fileGrants.any {
+            it.uri == value && it.write == write && (it.project == project || write && it.project.isEmpty()) &&
+                it.expires > android.os.SystemClock.elapsedRealtime()
+        }
+
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         streamHandler = manager.events.handler()
@@ -35,6 +52,86 @@ class MainActivity : FlutterActivity() {
                 return@setMethodCallHandler
             }
             val args = call.arguments as? Map<*, *> ?: emptyMap<String,Any>()
+            if (call.method in setOf("files.pick", "files.exportDestination")) {
+                if (picker != null) { result.error("FILE_BUSY", "A document picker is already open", null); return@setMethodCallHandler }
+                val mode = args["mode"] as? String
+                val intent = when {
+                    call.method == "files.exportDestination" -> Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        type = if (args["zip"] != false) "application/zip" else "application/octet-stream"
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        putExtra(Intent.EXTRA_TITLE, args["name"] as? String ?: "nodehost-source.zip")
+                    }
+                    mode == "tree" -> Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    else -> Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        type = if (mode == "zip") "application/zip" else "*/*"
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, mode == "multiple")
+                    }
+                }
+                try {
+                    picker = result
+                    fileSelection = (args["projectId"] as? String ?: "") to (call.method == "files.exportDestination")
+                    startActivityForResult(intent, if (call.method == "files.pick") 43 else 41)
+                } catch (_: Exception) {
+                    picker = null
+                    fileSelection = null
+                    result.error("FILE_OPERATION_FAILED", "Android Documents could not open", null)
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "files.cancel" || call.method == "files.job") {
+                val job = args["jobId"] as? String ?: ""
+                result.success(if (call.method == "files.cancel") manager.cancelFileJob(job) else manager.fileJob(job))
+                return@setMethodCallHandler
+            }
+            if (call.method.startsWith("files.") || call.method.startsWith("editor.") || call.method == "project.export") {
+                val selectedProject = (args["projectId"] ?: args["id"]) as? String ?: ""
+                val authorized = when (call.method) {
+                    "files.import" -> (args["uris"] as? List<*>)?.let { it.isNotEmpty() && it.all { uri -> hasFileGrant(selectedProject, uri, false) } } == true
+                    "files.export", "project.export" -> hasFileGrant(selectedProject, args["uri"], true)
+                    else -> true
+                }
+                if (!authorized) {
+                    result.error("FILE_PERMISSION_DENIED", "Choose the source or destination again through Android Documents.", null)
+                    return@setMethodCallHandler
+                }
+                manager.work.execute {
+                    try {
+                        val legacy = call.method == "project.export"
+                        manager.fileCommand(if (legacy) "files.export" else call.method,
+                            selectedProject,
+                            if (legacy) args + ("paths" to listOf("")) else args) { outcome ->
+                            runOnUiThread {
+                                outcome.fold({ value ->
+                                    if (value is Uri && call.method == "files.share") {
+                                        try {
+                                            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                                type = contentResolver.getType(value) ?: "application/octet-stream"
+                                                putExtra(Intent.EXTRA_STREAM, value)
+                                                clipData = android.content.ClipData.newRawUri("NodeHost file", value)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }, null))
+                                            result.success(null)
+                                        } catch (_: Exception) {
+                                            result.error("FILE_OPERATION_FAILED", "No application can share this file", null)
+                                        }
+                                    } else result.success(value.takeUnless { it is Unit })
+                                }) { error ->
+                                    val code = if (error is Exception) manager.fileError(error) else "FILE_OPERATION_FAILED"
+                                    result.error(code, if (error is android.system.ErrnoException) android.system.Os.strerror(error.errno)
+                                        else error.message ?: "File operation failed", null)
+                                }
+                            }
+                        }
+                    } catch (error: Exception) {
+                        val message = error.message ?: "File operation failed"
+                        val code = if (error is com.nodehost.files.FileFailure) manager.fileError(error)
+                            else errorCode(message, error)
+                        runOnUiThread { result.error(code, message, null) }
+                    }
+                }
+                return@setMethodCallHandler
+            }
             if (call.method == "environment.pickFile") {
                 if (picker != null) { result.error("BUSY", "Picker already open", null); return@setMethodCallHandler }
                 picker = result
@@ -47,6 +144,7 @@ class MainActivity : FlutterActivity() {
             if (call.method == "project.exportDestination" || call.method == "text.exportDestination") {
                 if (picker != null) { result.error("BUSY","Picker already open",null); return@setMethodCallHandler }
                 picker = result
+                if (call.method == "project.exportDestination") fileSelection = (args["id"] as? String ?: "") to true
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     val zip = call.method == "project.exportDestination"
                     type = if (zip) "application/zip" else "text/plain"
@@ -133,7 +231,6 @@ class MainActivity : FlutterActivity() {
                             manager.update(id, config)
                         }
                         "project.delete" -> manager.remove(id)
-                        "project.export" -> manager.export(id,args["uri"].toString())
                         "server.start" -> { manager.start(id); mapOf("accepted" to true, "id" to id) }
                         "server.stop" -> { manager.stop(id); mapOf("accepted" to true, "id" to id) }
                         "server.restart" -> { manager.stop(id, true); mapOf("accepted" to true, "id" to id) }
@@ -266,9 +363,22 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Activity result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
-        if (requestCode == 41) {
-            picker?.success(if (resultCode == Activity.RESULT_OK) data?.data?.toString() else null)
+        if (requestCode == 43) {
+            val uris = if (resultCode == Activity.RESULT_OK) {
+                data?.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri.toString() } }
+                    ?: listOfNotNull(data?.data?.toString())
+            } else emptyList()
+            rememberFileGrants(uris)
+            picker?.success(uris)
             picker = null
+            fileSelection = null
+        }
+        if (requestCode == 41) {
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data?.toString() else null
+            if (uri != null) rememberFileGrants(listOf(uri))
+            picker?.success(uri)
+            picker = null
+            fileSelection = null
         }
     }
 }

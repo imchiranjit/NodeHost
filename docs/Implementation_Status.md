@@ -1,5 +1,9 @@
 # NodeHost implementation status
 
+## v0.4.0 file manager and editor
+
+The Flutter file manager and editor use native project-relative operations, Android Documents, atomic revision-checked saves, bounded search, and project-scoped drafts, versions and trash. File changes integrate with dependency status and the existing server supervisor. Room stays at version 6. See the [feature architecture](V0.4.0_Architecture.md) and [observed device results](Device_Test_Results_V0.4.0.md).
+
 ## Advanced process and project management
 
 The phase adds generation-scoped supervision, separate install and bulk progress, bounded restart policies, execution history, trusted npm commands, local health probes, encrypted environment profiles, dependency fingerprints, verified runtime assets, rotated logs, foreground-service counts, boot opt-in and Flutter event reconciliation. The [v0.3.0 architecture](V0.3.0_Architecture.md) records API contracts and supported behavior. The [device acceptance report](Device_Test_Results.md) records actual results and blockers.

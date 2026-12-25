@@ -8,6 +8,7 @@ import '../../platform.dart';
 import '../../remote_access.dart';
 import '../environment/environment_screen.dart';
 import '../logs/logs_screen.dart';
+import '../project_files/file_explorer.dart';
 import '../project_settings/launch_screen.dart';
 import '../project_settings/management_screen.dart';
 
@@ -91,7 +92,7 @@ class _ServerDetailsState extends State<ServerDetails> {
         'Source files can contain values entered directly in the project.',
         'Export ZIP')) return;
     try {
-      final uri = await NodeHost.call('project.exportDestination');
+      final uri = await NodeHost.call('project.exportDestination', {'id': id});
       if (uri != null && mounted) await action('project.export', {'uri': uri});
     } catch (failure) {
       if (mounted) setState(() => error = errorMessage(failure));
@@ -181,6 +182,12 @@ class _ServerDetailsState extends State<ServerDetails> {
                     ? null
                     : () => action('server.restart')),
         ]),
+        FilledButton.tonalIcon(
+          icon: const Icon(Icons.folder_open),
+          label: const Text('Files'),
+          onPressed: () => open(FileExplorer(project: project)),
+        ),
+        if (project['launchError'] case final String issue) ErrorNotice(issue),
         const SectionTitle('Configuration'),
         routeTile(
             Icons.code,

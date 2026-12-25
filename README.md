@@ -1,18 +1,19 @@
 # NodeHost — Android Node.js Server Manager
 
-NodeHost v0.3.0 imports trusted Node.js ZIPs and runs them on ARM64 Android. It includes a bundled Node.js runtime, npm, a native process-group supervisor and optional Cloudflare Tunnel hosting.
+NodeHost v0.4.0 imports trusted Node.js ZIPs and runs them on ARM64 Android. It includes a bundled Node.js runtime, npm, a native process-group supervisor and optional Cloudflare Tunnel hosting.
 
+- Browse project files, import and export with Android Documents, edit source in multiple tabs, and recover drafts, versions, and deleted files.
 - Search and filter projects, select multiple projects, and follow the outcome of each bulk start, stop or restart.
 - Launch a CommonJS or ESM entry file with separate Node flags and script arguments, or opt in to a compatible package.json script.
 - Configure local readiness and health probes, restart limits, timeouts, and boot restoration per project.
 - Manage environment profiles with encrypted secrets. Inspect execution history and search bounded, redacted logs.
 - Install or cancel npm jobs independently. Use Settings to verify APK runtime assets or rebuild the extracted npm bundle.
 
-See the [architecture](docs/V0.3.0_Architecture.md), [implementation status](docs/Implementation_Status.md), and [device test results](docs/Device_Test_Results.md).
+See the [v0.4.0 architecture](docs/V0.4.0_Architecture.md), [file manager](docs/File_Manager.md), [code editor](docs/Code_Editor.md), [implementation status](docs/Implementation_Status.md), and [device test results](docs/Device_Test_Results_V0.4.0.md).
 
 ## Build environment
 
-Use Linux, Java 17, a supported Flutter SDK with Dart 3.6+, Android SDK Platform 35 and build tools, and an Android NDK with arm64 clang. Initial minSdk 29, ARM64 only. Use the Gradle wrapper and the AGP, Kotlin and Room versions pinned in the Android build files.
+Use Linux, a full JDK, Flutter, Android SDK Platform 35 with build tools, and an Android NDK with ARM64 clang. The v0.4.0 build used Flutter 3.50.4, Dart 3.14.4 and the Android Studio JDK. Java and Kotlin bytecode target Java 17. Initial minSdk 29, ARM64 only. Use the Gradle wrapper and the AGP, Kotlin and Room versions pinned in the Android build files.
 
 From this directory:
 
@@ -87,13 +88,13 @@ Dependency installation uses `npm ci` with a lockfile and `npm install` otherwis
 
 ## Security and remote access
 
-Only import trusted code. Projects share the Android app UID and can access other projects’ private files. Environment profiles store secrets with Android Keystore-backed AES-GCM. Use the explicit Reveal or Copy secret controls in Environment. Profile exports omit secrets, source ZIPs omit environment configuration and `.env*` files, and Android backup and transfer rules exclude app data. Project source can still contain embedded credentials. Keep secrets out of command arguments and application output.
+Only import trusted code. Projects share the Android app UID and can access other projects’ private files. Environment profiles store secrets with Android Keystore-backed AES-GCM. Use the explicit Reveal or Copy secret controls in Environment. Profile exports omit secrets. Source ZIPs exclude environment profiles and omit plaintext `.env` and `.env.*` files by default. Android backup and transfer rules exclude app data. Project source can still contain embedded credentials. Keep secrets out of command arguments and application output.
 
 Server and health configuration default to loopback. Localhost is reachable by other apps on the device. Use application authentication where needed. Tunnel setup, crash recovery with a connector, and boot restoration with a connector each require their relevant opt-in. See [environment security](docs/Environment_Security.md) and [background execution](docs/Android_Background_Execution.md).
 
 ## Project layout
 
-- `lib/features/` contains the dashboard, launch and recovery settings, environment, details, logs, and app settings.
+- `lib/features/` contains the dashboard, launch and recovery settings, environment, details, logs, file manager, source editor, and app settings.
 - `android/app/src/main/kotlin/com/nodehost/` contains the Flutter bridge, supervisor, process registry, native runtime and dependency adapters, Room repositories, and tunnel integration.
 - `native/` and `scripts/` contain the launcher and reproducible runtime build and verification scripts.
 - `fixtures/`, `test/` and `android/app/src/androidTest/` contain portable and physical-device regression coverage.
