@@ -1,0 +1,25 @@
+diff --git a/cmd/cloudflared/tunnel/subcommands.go b/cmd/cloudflared/tunnel/subcommands.go
+index 26380d6..e47cad8 100644
+--- a/cmd/cloudflared/tunnel/subcommands.go
++++ b/cmd/cloudflared/tunnel/subcommands.go
+@@ -774,8 +774,18 @@ func runCommand(c *cli.Context) error {
+ 	// Check if tokenStr is blank before checking for tokenFile
+ 	if tokenStr == "" {
+ 		if tokenFile := c.String(TunnelTokenFileFlag); tokenFile != "" {
+-			// nolint: gosec
+-			data, err := os.ReadFile(tokenFile)
++			var data []byte
++			var err error
++			if tokenFile == "-" {
++				const maxStdinToken = 8192
++				data, err = io.ReadAll(io.LimitReader(os.Stdin, maxStdinToken+1))
++				if len(data) > maxStdinToken {
++					return cliutil.UsageError("Connector token supplied on stdin is too large.")
++				}
++			} else {
++				// nolint: gosec
++				data, err = os.ReadFile(tokenFile)
++			}
+ 			if err != nil {
+ 				return cliutil.UsageError("Failed to read token file: %s", err.Error())
+ 			}
