@@ -21,6 +21,9 @@ class Manager(private val ctx: Context) {
     private val runtime = File(ctx.applicationInfo.nativeLibraryDir, "libnode_exec.so")
     private val launcher = File(ctx.applicationInfo.nativeLibraryDir, "libnh_launch.so")
     private val npm = File(base, "runtime/npm/bin/npm-cli.js")
+    private val npmAssetRevision by lazy {
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime.toString()
+    }
     private val runs = mutableMapOf<String, Run>()
     private val statuses = mutableMapOf<String, String>()
     private val errors = mutableMapOf<String, String>()
@@ -158,14 +161,19 @@ class Manager(private val ctx: Context) {
         if (install) {
             val npmRoot = npm.parentFile!!.parentFile!!
             val complete = File(npmRoot, ".complete")
-            if (!complete.isFile) {
-                npmRoot.deleteRecursively()
+            if (!npm.isFile || !complete.isFile || complete.readText() != npmAssetRevision) {
+                require(npmRoot.deleteRecursively()) { "Cannot refresh bundled npm" }
                 copyAssets("runtime/npm", npmRoot)
                 require(npm.isFile) { "Bundled npm unavailable" }
-                complete.writeText("ok")
+                complete.writeText(npmAssetRevision)
             }
-            require(npm.isFile) { "Bundled npm unavailable" }
-            args += listOf(npm.absolutePath, if (File(root,"package-lock.json").isFile) "ci" else "install", "--ignore-scripts","--no-audit","--no-fund")
+            args += listOf(
+                npm.absolutePath,
+                if (File(root, "package-lock.json").isFile) "ci" else "install",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund"
+            )
         } else {
             require(cfg.optString("dependencyState") == "READY") { "Install dependencies first" }
             require(runs.values.none { !it.install && it.port == port } && portFree(port)) { "PORT_IN_USE: $port" }

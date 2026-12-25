@@ -1,6 +1,7 @@
 .dart_tool/
 .flutter-plugins*
 build/
+nodehost-runtime
 android/.gradle/
 android/local.properties
 android/key.properties
