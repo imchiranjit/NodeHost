@@ -1,0 +1,231 @@
+package com.nodehost
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.Proxy
+import java.net.URL
+import java.util.concurrent.Callable
+import java.util.concurrent.TimeUnit
+
+/** Run manually on a physical device. Only the checked-in fixture ZIPs may be exposed. */
+class TunnelSmoke : Instrumentation() {
+    private lateinit var args: Bundle
+    private lateinit var manager: Manager
+    private val created = mutableListOf<String>()
+
+    override fun onCreate(arguments: Bundle) {
+        super.onCreate(arguments)
+        args = arguments
+        start()
+    }
+
+    override fun onStart() {
+        val report = Bundle()
+        var failure: Throwable? = null
+        try {
+            manager = Manager.get(targetContext)
+            runSmoke()
+        } catch (error: Throwable) {
+            failure = error
+            report.putString("failure", android.util.Log.getStackTraceString(error))
+            if (::manager.isInitialized) {
+                for (id in created) runCatching {
+                    val snapshot = tunnel(id).filterKeys { it != "publicUrl" }
+                    val recentLogs = task { manager.tunnels.readLogs(id) }.takeLast(1800)
+                    report.putString("fixture-$id", "$snapshot\n$recentLogs")
+                }
+            }
+        } finally {
+            if (::manager.isInitialized) {
+                runCatching {
+                    for (id in created) task { manager.stop(id) }
+                    for (id in created) {
+                        await("cleanup $id", 15_000) { state(id) in listOf("STOPPED", "FAILED") }
+                        task { manager.remove(id) }
+                    }
+                }.onFailure {
+                    if (failure == null) failure = it
+                    report.putString("cleanup", android.util.Log.getStackTraceString(it))
+                }
+            }
+        }
+        report.putString("result", if (failure == null) "PASS" else "FAIL")
+        finish(if (failure == null) Activity.RESULT_OK else Activity.RESULT_CANCELED, report)
+    }
+
+    private fun runSmoke() {
+        check(args.getString("public") == "authorized-fixtures") { "Explicit fixture exposure authorization is required." }
+        check(task { manager.tunnels.runtimeInfo().getValue("available") } == true)
+        val basic = fixture("basic", "server.js", 19300)
+        val esm = fixture("esm", "index.mjs", 19301)
+        val express = fixture("express", "server.js", 19302)
+        task { manager.install(express) }
+        await("npm install", 75_000) { state(express) in listOf("STOPPED", "FAILED") }
+        check(state(express) == "STOPPED") { task { manager.readLogs(express) } }
+        task { manager.install(express) }
+        await("npm ci", 75_000) { state(express) in listOf("STOPPED", "FAILED") }
+        check(state(express) == "STOPPED") { task { manager.readLogs(express) } }
+        signal("npm_install_and_ci")
+
+        for (id in created) task { manager.start(id) }
+        for (id in created) await("local server", 23_000) { state(id) == "RUNNING" }
+        val basicBody = local(19300)
+        val expressBody = local(19302)
+        check(local(19301).getInt("port") == 19301)
+        signal("local_commonjs_esm_express")
+
+        val refused = task { runCatching { manager.tunnels.start(basic, false) }.isFailure }
+        check(refused && tunnel(basic)["publicUrl"] == null)
+        check((tunnel(basic)["config"] as Map<*, *>)["enabled"] == false)
+        val fake = "A".repeat(68)
+        task {
+            manager.tunnels.configure(basic, mapOf(
+                "enabled" to true, "mode" to "named", "hostname" to "fixture.example.net", "token" to fake,
+            ))
+            manager.tunnels.configure(basic, mapOf("mode" to "named", "token" to "B".repeat(68)))
+            manager.tunnels.start(basic, true)
+        }
+        await("invalid named token rejected by connector", 15_000) { tunnel(basic)["phase"] == "FAILED" }
+        check(tunnel(basic)["publicUrl"] == null)
+        check(local(19300).getInt("pid") == basicBody.getInt("pid"))
+        val namedLogs = task { manager.tunnels.readLogs(basic) }
+        check("Provided Tunnel token is not valid." in namedLogs && fake !in namedLogs && "B".repeat(68) !in namedLogs) { namedLogs }
+        task { manager.tunnels.remove(basic) }
+        signal("invalid_named_token_preserved_local_server")
+
+        for (id in listOf(basic, express)) task {
+            manager.tunnels.configure(id, mapOf("enabled" to true, "mode" to "quick"))
+            manager.tunnels.start(id, true)
+        }
+        for (id in listOf(basic, express)) {
+            await("public verification", 75_000) { tunnel(id)["publicVerified"] == true }
+            check(tunnel(id)["connectorConnected"] == true)
+        }
+        val basicStart = tunnel(basic)
+        val expressStart = tunnel(express)
+        hostBarrier("public", JSONObject().put("basicUrl", basicStart["publicUrl"])
+            .put("basicPid", basicBody.getInt("pid")).put("expressUrl", expressStart["publicUrl"])
+            .put("expressPid", expressBody.getInt("pid")))
+
+        if (args.getString("network") == "authorized") {
+            signal("ready_for_network_loss")
+            await("network loss", 60_000) {
+                val a = tunnel(basic)
+                val b = tunnel(express)
+                a["phase"] == "RECONNECTING" && b["phase"] == "RECONNECTING" &&
+                    a["publicVerified"] == false && b["publicVerified"] == false
+            }
+            check(local(19300).getInt("pid") == basicBody.getInt("pid"))
+            check(local(19302).getInt("pid") == expressBody.getInt("pid"))
+            signal("network_loss_observed")
+            await("network recovery", 75_000) {
+                tunnel(basic)["publicVerified"] == true && tunnel(express)["publicVerified"] == true
+            }
+            check(tunnel(basic)["publicUrl"] == basicStart["publicUrl"])
+            check(tunnel(express)["publicUrl"] == expressStart["publicUrl"])
+            signal("network_recovery_observed")
+        }
+
+        task { manager.tunnels.restart(basic, true) }
+        check(tunnel(basic)["publicUrl"] == null)
+        await("connector restarted", 75_000) {
+            val state = tunnel(basic)
+            state["generation"] != basicStart["generation"] && state["connectorConnected"] == true &&
+                state["publicUrl"] != null
+        }
+        check(tunnel(basic)["publicUrl"] != basicStart["publicUrl"])
+        check(local(19300).getInt("pid") == basicBody.getInt("pid"))
+        check(tunnel(express)["publicUrl"] == expressStart["publicUrl"])
+        val basicRestart = tunnel(basic)
+        hostBarrier("restarted", JSONObject().put("basicUrl", basicRestart["publicUrl"])
+            .put("basicPid", basicBody.getInt("pid")).put("expressUrl", expressStart["publicUrl"])
+            .put("expressPid", expressBody.getInt("pid")))
+
+        task { manager.tunnels.stop(basic) }
+        check(tunnel(basic)["publicUrl"] == null)
+        await("connector stopped", 15_000) { tunnel(basic)["phase"] == "STOPPED" }
+        check(local(19300).getInt("pid") == basicBody.getInt("pid"))
+        check(tunnel(express)["connectorConnected"] == true)
+
+        task { manager.stop(express) }
+        check(tunnel(express)["publicUrl"] == null)
+        await("origin and connector stopped", 15_000) {
+            val nodeState = state(express)
+            val connectorState = tunnel(express)["phase"]
+            check(nodeState != "STOPPED" || connectorState == "STOPPED")
+            nodeState == "STOPPED"
+        }
+        check(runCatching { local(19302) }.isFailure)
+        check(local(19301).getInt("port") == 19301)
+        hostBarrier("closed", JSONObject().put("basicUrl", basicRestart["publicUrl"])
+            .put("expressUrl", expressStart["publicUrl"]))
+        signal("lifecycle_passed")
+    }
+
+    private fun fixture(name: String, entry: String, port: Int): String {
+        val zip = File.createTempFile(name, ".zip", targetContext.cacheDir)
+        return try {
+            context.assets.open("$name.zip").use { data -> zip.outputStream().use { data.copyTo(it) } }
+            task {
+                val metadata = manager.inspect(Uri.fromFile(zip).toString())
+                manager.commit(metadata.getValue("inspectionId") as String, mapOf(
+                    "name" to "Tunnel smoke $name", "entryPath" to entry, "port" to port, "host" to "127.0.0.1",
+                ))
+            }.also(created::add)
+        } finally {
+            zip.delete()
+        }
+    }
+
+    private fun local(port: Int): JSONObject {
+        val conn = URL("http://127.0.0.1:$port/").openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        try {
+            conn.connectTimeout = 1500
+            conn.readTimeout = 1500
+            return JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun signal(name: String, data: JSONObject = JSONObject()) {
+        val target = File(targetContext.cacheDir, "tunnel-smoke-$name")
+        val temporary = File(targetContext.cacheDir, "tunnel-smoke-writing")
+        temporary.writeText(data.toString())
+        check(temporary.renameTo(target))
+        sendStatus(0, Bundle().apply { putString("phase", name) })
+    }
+
+    private fun hostBarrier(name: String, data: JSONObject) {
+        signal(name, data)
+        val reply = File(targetContext.cacheDir, "tunnel-smoke-$name-ack")
+        await("host verification $name", 85_000) { reply.isFile }
+    }
+
+    private fun state(id: String) = task {
+        manager.list().single { it["id"] == id }.getValue("state")
+    }
+
+    private fun tunnel(id: String) = task { manager.tunnels.snapshot(id) }
+
+    private fun <T> task(block: () -> T): T =
+        manager.work.submit(Callable { block() }).get(10, TimeUnit.SECONDS)
+
+    private fun await(description: String, timeout: Long, ready: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (ready()) return
+            if (!description.startsWith("cleanup")) {
+                check(!File(targetContext.cacheDir, "tunnel-smoke-abort").exists()) { "Host stopped the test." }
+            }
+            Thread.sleep(250)
+        }
+        error("Timed out waiting for $description")
+    }
+}

@@ -2,6 +2,7 @@ package com.nodehost
 
 import android.content.Intent
 import android.app.Activity
+import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -53,6 +54,38 @@ class MainActivity : FlutterActivity() {
                         "server.stopAll" -> manager.stopAll()
                         "deps.install" -> manager.install(id)
                         "logs.read" -> manager.readLogs(id)
+                        "tunnel.runtimeInfo" -> manager.tunnels.runtimeInfo()
+                        "tunnel.configure" -> manager.tunnels.configure(id, args)
+                        "tunnel.start" -> manager.tunnels.start(id, args["confirmed"] == true)
+                        "tunnel.stop" -> { manager.tunnels.snapshot(id); manager.tunnels.stop(id) }
+                        "tunnel.restart" -> manager.tunnels.restart(id, args["confirmed"] == true)
+                        "tunnel.stopAll" -> manager.tunnels.stopAll()
+                        "tunnel.snapshot" -> manager.tunnels.snapshot(id)
+                        "tunnel.list" -> manager.list().map { manager.tunnels.snapshot(it.getValue("id") as String) }
+                        "tunnel.logs.read" -> manager.tunnels.readLogs(id)
+                        "tunnel.remove" -> manager.tunnels.remove(id)
+                        "tunnel.open", "tunnel.share" -> {
+                            val url = requireNotNull(manager.tunnels.snapshot(id)["publicUrl"] as? String) {
+                                "Tunnel URL is no longer available."
+                            }
+                            runOnUiThread {
+                                try {
+                                    val intent = if (call.method == "tunnel.open") {
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    } else {
+                                        Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, url)
+                                        }, null)
+                                    }
+                                    startActivity(intent)
+                                    result.success(null)
+                                } catch (e: Exception) {
+                                    result.error("NODEHOST", "No app could handle the tunnel URL.", null)
+                                }
+                            }
+                            return@execute
+                        }
                         else -> { runOnUiThread { result.notImplemented() }; return@execute }
                     }
                     runOnUiThread { result.success(if (value is Unit) null else value) }

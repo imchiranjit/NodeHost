@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'platform.dart';
+import 'remote_access.dart';
 
 void main() => runApp(const NodeHostApp());
 
@@ -113,7 +114,7 @@ class _DashboardState extends State<Dashboard> {
     return Scaffold(
       appBar: AppBar(title: const Text('NodeHost',style:TextStyle(fontWeight:FontWeight.w700)),
         actions:[IconButton(tooltip:'Stop all processes',onPressed:active==0?null:() async {
-          if (await confirm('Stop all?', 'All running servers and installations will stop.')) {
+          if (await confirm('Stop all?', 'All running tunnels, servers and installations will stop.')) {
             try { await NodeHost.call('server.stopAll'); await refresh(); } catch(e) { toast(message(e)); }
           }
         },icon:const Icon(Icons.stop_circle_outlined)),
@@ -137,6 +138,15 @@ class _DashboardState extends State<Dashboard> {
           ...projects.map(serverCard),
         ])));
   }
+  void openRemoteAccess(Map<String, dynamic> project) {
+    Navigator.push(context, MaterialPageRoute(builder: (context) => RemoteAccessScreen(
+      project: project,
+      openLogs: () => Navigator.push(context, MaterialPageRoute(
+        builder: (_) => LogsScreen(project: project, tunnel: true),
+      )),
+    )));
+  }
+
   Widget metric(String label,int value)=>Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.start,
     children:[Text(label),Text('$value',style:Theme.of(context).textTheme.headlineMedium)])));
   Widget serverCard(Map<String,dynamic> p) {
@@ -159,6 +169,7 @@ class _DashboardState extends State<Dashboard> {
         FilledButton.tonalIcon(onPressed:blocked||state=='STOPPING'?null:()=>action(idle?'server.start':'server.stop',p),
           icon:Icon(idle?Icons.play_arrow:Icons.stop),label:Text(idle?'Start':'Stop')),
         if(state=='RUNNING') IconButton(tooltip:'Restart',onPressed:blocked?null:()=>action('server.restart',p),icon:const Icon(Icons.restart_alt)),
+        IconButton(tooltip:'Remote Access',onPressed:()=>openRemoteAccess(p),icon:const Icon(Icons.public)),
         IconButton(tooltip:'Live logs',onPressed:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>LogsScreen(project:p))),icon:const Icon(Icons.terminal)),
         PopupMenuButton<String>(enabled:idle&&!blocked,onSelected:(item) async {
           if(item=='edit') await edit(p);
@@ -246,7 +257,8 @@ class _ConfigScreenState extends State<ConfigScreen> {
 
 class LogsScreen extends StatefulWidget {
   final Map<String,dynamic> project;
-  const LogsScreen({super.key,required this.project});
+  final bool tunnel;
+  const LogsScreen({super.key,required this.project,this.tunnel=false});
   @override
   State<LogsScreen> createState()=>_LogsScreenState();
 }
@@ -256,14 +268,14 @@ class _LogsScreenState extends State<LogsScreen>{
   void initState(){super.initState();refresh();timer=Timer.periodic(const Duration(seconds:1),(_){if(!paused)refresh();});}
   Future<void> refresh() async{
     if(busy)return;busy=true;
-    try{final value=await NodeHost.call('logs.read',{'id':widget.project['id']});
+    try{final value=await NodeHost.call(widget.tunnel ? 'tunnel.logs.read' : 'logs.read',{'id':widget.project['id']});
       if(mounted){setState(()=>logs=value as String);WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&scroll.hasClients&&!paused)scroll.jumpTo(scroll.position.maxScrollExtent);});}
     }catch(e){if(mounted)setState(()=>logs=message(e));}finally{busy=false;}
   }
   @override
   void dispose(){timer?.cancel();scroll.dispose();super.dispose();}
   @override
-  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text('${widget.project['name']} logs'),actions:[
+  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text('${widget.project['name']}${widget.tunnel ? ' tunnel' : ''} logs'),actions:[
     IconButton(tooltip:paused?'Resume':'Pause',onPressed:()=>setState(()=>paused=!paused),icon:Icon(paused?Icons.play_arrow:Icons.pause)),
     IconButton(tooltip:'Copy logs',onPressed:()=>Clipboard.setData(ClipboardData(text:logs)),icon:const Icon(Icons.copy))]),
     body:Container(color:const Color(0xff101916),width:double.infinity,child:SingleChildScrollView(controller:scroll,padding:const EdgeInsets.all(16),

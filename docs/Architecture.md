@@ -6,7 +6,7 @@
 
 NodeHost is a standalone Android APK that imports Node.js projects from ZIP archives, installs compatible dependencies, configures ports and environment variables, and independently starts, stops and monitors multiple servers. It requires neither root nor Termux. Flutter Material 3 provides the UI; Kotlin owns Android lifecycle and process supervision; an Android-compatible Node runtime executes JavaScript.
 
-This document is an implementation specification, not evidence of a working runtime. The first milestone must prove runtime packaging and process management on physical Android devices before UI development proceeds. Stremio compatibility is a separate integration target, not a guaranteed feature.
+This document describes the implementation and design targets. Physical-device results for the Node and Cloudflare runtimes are recorded in [Implementation Status](Implementation_Status.md). Stremio compatibility remains a separate integration target.
 
 ### Requirements
 
@@ -358,3 +358,26 @@ Use unit tests for parsers, path validation, state machine, port registry, comma
 - Room: https://developer.android.com/training/data-storage/room
 
 These are reference starting points, not a claim that current versions or policies were independently verified for this document.
+
+
+## 16. Cloudflare Tunnel in v0.2.0
+
+### Connector build and DNS
+
+The APK extracts a pinned Android ARM64 PIE as `libcloudflared_exec.so` in `ApplicationInfo.nativeLibraryDir`. The source pin is cloudflared 2026.12.2 at `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`, with Go 1.27.5 and NDK 28.2.13676358 targeting Android API 29. The build uses `GOOS=android`, CGO with Bionic, a fixed source timestamp, and external linking with 16 KiB alignment. The verifier checks the executable's PIE marker, dynamic linker, load segments, system dependencies and the hash recorded in APK metadata. The package-manager marker and `--no-autoupdate` disable self-updates. Replace the executable by upgrading the APK. [Pinned connector source](https://github.com/cloudflare/cloudflared/tree/73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df)
+
+CGO enables Android's system address resolution for host targets. General Go SRV and TXT handling can still try `[::1]:53`. The pinned connector's edge discovery falls back to authenticated Cloudflare DNS-over-TLS on TCP 853 and resolves the returned edge hostnames through the normal address lookup. This follows the upstream resolver logic without changing the device DNS settings. The connector's `dns-resolver-addrs` flag belongs to the virtual DNS service. The observed optional TXT and virtual resolver errors are covered in [Implementation Status](Implementation_Status.md). [Upstream discovery source](https://github.com/cloudflare/cloudflared/blob/73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df/edgediscovery/allregions/discovery.go)
+
+### Lifecycle and state
+
+The Kotlin server supervisor serializes connector state changes on its existing executor. Each active project has an independent launcher process, a connector child process group, a monotonic generation ID, and capped log files. A loopback port probe and a live Node process are required to launch. Startup is limited to 55 seconds. After readiness is lost, the connector can retry within a 75-second reconnect window. The native launcher handles group termination and parent death. Server stop, restart and foreground stop-all wait for the associated connector to exit before stopping the Node process. A connector exit changes only tunnel state.
+
+A Quick Tunnel's validated HTTPS address comes from the pinned connector's structured startup log. Its loopback readiness endpoint verifies the connector ID and active edge connection count. Separate asynchronous HTTPS HEAD requests verify a successful Cloudflare response without following redirects. A successful response is a reachability observation, and the two-fixture device test verifies origin identity by matching each response's port and PID. Quick URLs live in session state and are cleared at stop/restart. There is no automatic exposure after launch or upgrade. Runtime state is observed through MethodChannel polling, and uptime uses monotonic time.
+
+### Storage and authorization
+
+Room migrates the existing projects database in place from schema 1 to 2 and adds a tunnel row keyed by project ID. The row contains user configuration and, for named tunnels, encrypted credentials. Quick URLs and live readiness never enter Room. Named tunnel tokens use Android Keystore AES-GCM and per-project associated data. The decrypted token is passed through a pipe using the connector's `--token-file -`. The bundled source patch reads stdin directly because Android denied reopening `/proc/self/fd/0`. Tunnel logs live outside source exports. Named logs keep allowlisted connector messages and redact warnings and errors to a generic description. A named hostname and route are configured in the Cloudflare dashboard, and the front end can recognize a hostname configured for Cloudflare Access. Cloudflare runs the visitor policy independently of the connector credential. [Cloudflare run parameters](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/run-parameters/)
+
+### Platform channel
+
+The existing `nodehost/control/v1` channel exposes `tunnel.runtimeInfo`, `tunnel.configure`, `tunnel.start`, `tunnel.stop`, `tunnel.restart`, `tunnel.stopAll`, `tunnel.snapshot`, `tunnel.list`, `tunnel.logs.read` and `tunnel.remove`. Start and restart require `confirmed: true`. Configure accepts `enabled`, `mode` (`quick` or `named`), `hostname`, `accessProtected` and a write-only `token`. The snapshot carries independent connector and public verification flags, the loopback origin, assigned or configured HTTPS URL, generation, uptime, and failure message. Opening and sharing use the active snapshot through Android intents.
