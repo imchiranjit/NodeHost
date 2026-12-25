@@ -1,12 +1,12 @@
 # NodeHost — Android Node.js Hosting Platform
 
-**Engineering specification and implementation architecture · v1.0 · Proposed design**
+**Original engineering specification and historical design targets**
 
 ## 1. Purpose and scope
 
 NodeHost is a standalone Android APK that imports Node.js projects from ZIP archives, installs compatible dependencies, configures ports and environment variables, and independently starts, stops and monitors multiple servers. It requires neither root nor Termux. Flutter Material 3 provides the UI; Kotlin owns Android lifecycle and process supervision; an Android-compatible Node runtime executes JavaScript.
 
-This document describes the implementation and design targets. Physical-device results for the Node and Cloudflare runtimes are recorded in [Implementation Status](Implementation_Status.md). Stremio compatibility remains a separate integration target.
+The [v0.3.0 architecture](V0.3.0_Architecture.md) describes the current implementation and API, and supersedes the original design targets below. Verification runs are recorded in [Device Test Results](Device_Test_Results.md).
 
 ### Requirements
 
@@ -342,7 +342,7 @@ Use unit tests for parsers, path validation, state machine, port registry, comma
 - Native executable packaging is a hypothesis requiring real-device verification; fallback libnode has different npm and process limitations.
 - No universal port override, universal npm support, strong project isolation or guaranteed background uptime.
 - Store distribution and foreground service classification require current policy review.
-- No APK or implementation has been built or tested as part of this specification.
+- The original specification preceded the APK prototype. See the current implementation and device results linked above.
 
 ## 19. Engineering references
 
