@@ -16,7 +16,8 @@ class Manager(private val ctx: Context) {
     private val readers = Executors.newCachedThreadPool()
     private val base = File(ctx.filesDir, "nodehost").apply { mkdirs() }
     private val projects = File(base, "projects").apply { mkdirs() }
-    private val db = Store.open(ctx).projects()
+    private val store = Store.open(ctx)
+    private val db = store.projects()
     private val importer = Importer(ctx, base)
     private val runtime = File(ctx.applicationInfo.nativeLibraryDir, "libnode_exec.so")
     private val launcher = File(ctx.applicationInfo.nativeLibraryDir, "libnh_launch.so")
@@ -28,9 +29,16 @@ class Manager(private val ctx: Context) {
     private val statuses = mutableMapOf<String, String>()
     private val errors = mutableMapOf<String, String>()
     private val logsLock = Any()
+    val tunnels = TunnelManager(
+        TunnelRepository(store.tunnels()), TunnelRuntime(ctx, launcher), work, readers,
+        { id -> File(folder(id), "tunnel") },
+        { id -> config(id).getInt("port") },
+        ::tunnelReadyPort,
+    )
     private data class Run(val process: Process, val port: Int, val started: Long,
                            val install: Boolean, var stopping: Boolean = false, var restart: Boolean = false,
-                           var deadline: Long = 0, var failure: String? = null)
+                           var deadline: Long = 0, var failure: String? = null,
+                           var waitingForTunnel: Boolean = false)
     init {
         work.scheduleWithFixedDelay({ runCatching { tick() } }, 200, 350, TimeUnit.MILLISECONDS)
     }
@@ -116,6 +124,7 @@ class Manager(private val ctx: Context) {
     fun remove(id: String) {
         require(!busy(id)) { "Stop the server first" }
         config(id)
+        tunnels.remove(id)
         db.remove(id); folder(id).deleteRecursively(); statuses.remove(id); errors.remove(id)
     }
     private fun log(id: String, line: String) = synchronized(logsLock) {
@@ -150,6 +159,13 @@ class Manager(private val ctx: Context) {
     private fun ready(port: Int): Boolean = runCatching {
         Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }; true
     }.getOrDefault(false)
+    private fun tunnelReadyPort(id: String): Int? {
+        val run = runs[id] ?: return null
+        return run.port.takeIf {
+            !run.install && !run.stopping && run.process.isAlive && statuses[id] == "RUNNING" && ready(it)
+        }
+    }
+
     private fun launch(id: String, install: Boolean) {
         require(!busy(id)) { "Project is busy" }
         require(runs.size < 3) { "Concurrent process limit reached" }
@@ -223,16 +239,34 @@ class Manager(private val ctx: Context) {
         val run = runs[id] ?: run { if (restart) start(id); return }
         require(!restart || !run.install) { "Cannot restart an installation" }
         run.restart = restart
+        tunnels.stop(id)
         if (!run.stopping) {
-            run.stopping = true; run.deadline = SystemClock.elapsedRealtime() + 8000
-            statuses[id] = "STOPPING"; run.process.destroy()
+            run.stopping = true
+            statuses[id] = "STOPPING"
+            run.waitingForTunnel = tunnels.active(id)
+            if (!run.waitingForTunnel) stopProcess(run)
         }
     }
-    fun stopAll() { runs.keys.toList().forEach { stop(it) } }
+
+    private fun stopProcess(run: Run) {
+        run.waitingForTunnel = false
+        run.deadline = SystemClock.elapsedRealtime() + 8000
+        run.process.destroy()
+    }
+
+    fun stopAll() {
+        tunnels.stopAll()
+        runs.keys.toList().forEach { stop(it) }
+    }
     fun activeCount() = runs.size
     private fun tick() {
+        tunnels.tick()
         for ((id, run) in runs.toMap()) {
             if (!run.process.isAlive) {
+                if (tunnels.active(id)) {
+                    tunnels.stop(id)
+                    continue
+                }
                 val code = run.process.exitValue()
                 runs.remove(id)
                 if (run.install) {
@@ -246,7 +280,9 @@ class Manager(private val ctx: Context) {
                 log(id, "[manager] Process exited ($code)")
                 if (run.restart && run.failure == null) runCatching { start(id) }.onFailure { statuses[id] = "FAILED"; errors[id] = it.message ?: "Restart failed" }
             } else if (run.stopping) {
-                if (SystemClock.elapsedRealtime() > run.deadline) run.process.destroyForcibly()
+                if (run.waitingForTunnel) {
+                    if (!tunnels.active(id)) stopProcess(run)
+                } else if (SystemClock.elapsedRealtime() > run.deadline) run.process.destroyForcibly()
             } else if (!run.install && statuses[id] == "STARTING") {
                 if (ready(run.port)) statuses[id] = "RUNNING"
                 else if (SystemClock.elapsedRealtime() - run.started > 20000) {
