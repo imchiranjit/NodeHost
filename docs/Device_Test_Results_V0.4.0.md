@@ -1,6 +1,6 @@
 # NodeHost 0.4.0 device test results
 
-Tests ran on 25 December 2026 on a physical Xiaomi POCO X4 Pro 5G (2201116PI), Android 13/API 33, ARM64, with 4 KiB pages over USB ADB. The starting app was 0.3.0, version code 3. The 0.4.0 debug APK uses version code 4 and was installed in place with `adb install -r`. No app data was cleared. The three original project IDs, stored configuration hashes and source `package.json` hashes matched after installation. Destructive tests used disposable fixtures.
+Tests ran on 25 December 2026 on a physical Xiaomi POCO X4 Pro 5G (2201116PI), Android 13/API 33, ARM64, with 4 KiB pages over USB ADB. The starting app was 0.3.0, version code 3. The 0.4.0 debug APK uses version code 4 and was installed in place with `adb install -r`. No app data was cleared. The three original project IDs, stored configuration hashes and source `package.json` hashes matched after installation. Destructive tests used disposable fixtures. Final comparison found exactly the original three project records after fixture cleanup. An Android process listing showed no NodeHost launcher, Node executable or cloudflared child after the tests.
 
 | Area | Status | Observation |
 |---|---|---|
@@ -14,7 +14,7 @@ Tests ran on 25 December 2026 on a physical Xiaomi POCO X4 Pro 5G (2201116PI), A
 | Validation and search | Passed natively | Literal project search returned the expected line numbers. A malformed JSON and JavaScript fixture returned diagnostics. Valid JavaScript containing a top-level throw passed syntax-only validation. Binary, invalid UTF-8 and oversized inputs were rejected. |
 | Restart and dependencies | Passed natively | The file suite changed and restored a disposable manifest and observed stale or needs-install state. Two quick saves produced one new server generation. A later watched source change produced one more generation. Advanced coverage included execution history, structured logs and EventChannel sequencing. |
 | Background hosting | Partial | The foreground notification appeared, Activity recreation preserved the running child and stop control, and the same PID served requests during 30 seconds with the screen off. An Activity Manager crash closed the origin and exited the child. The script could not find the Start UI action after relaunch, so the restart and force-stop stages remain unverified in this run. |
-| Quick Tunnel | Partial | Both initial Quick Tunnel URLs produced external HTTPS responses for the expected disposable origins. The replacement connector reached the edge. The workstation could not resolve the replacement hostname (curl exit 6, HTTP 000), so closure and crash-ordering checks in that run were not reached. The synthetic invalid named token remained isolated from its local server. |
+| Quick Tunnel | Partial | Both initial Quick Tunnel URLs produced external HTTPS responses for the expected disposable origins on the candidate and the final APK. One final-APK attempt timed out waiting for npm install before provisioning. The next attempt passed npm install and npm ci and verified both initial URLs. The replacement connector registered at the edge, but the workstation again could not resolve its hostname (curl exit 6, HTTP 000). The replacement HTTPS, closure and crash-ordering stages remain incomplete. The synthetic invalid named token remained isolated from its local server. |
 | Pending baseline verification | Untested | Physical reboot restoration, live named routing, Cloudflare Access visitor policy, the complete replacement-tunnel retry sequence, and execution on a physical 16 KiB Android device. The previous HTTP 429 remains documented in the [v0.3.0 report](Device_Test_Results.md). |
 
 ## Representative device timings
@@ -23,7 +23,7 @@ On the final APK, native instrumentation returned the first 100 rows of a 1,201-
 
 ## Build, signature and runtime
 
-The debug APK is `build/app/outputs/flutter-apk/app-debug.apk`. The debug APK SHA-256 is `ed0a542712a1d76c2aff8758a692db0a205e4e9ffe5562eda89695220be280e5`. The Android instrumentation APK is `build/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk`. Flutter analysis reported Material import deprecation information and no warnings or errors. Five Flutter widget tests and three portable hosting and launcher tests passed.
+The debug APK is `build/app/outputs/flutter-apk/app-debug.apk`. The debug APK SHA-256 is `ed0a542712a1d76c2aff8758a692db0a205e4e9ffe5562eda89695220be280e5`. The installed `base.apk` matched the debug APK hash byte for byte. The Android instrumentation APK is `build/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk`. Flutter analysis reported Material import deprecation information and no warnings or errors. Five Flutter widget tests and three portable hosting and launcher tests passed.
 
 | Runtime | SHA-256 |
 |---|---|
