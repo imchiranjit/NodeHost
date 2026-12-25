@@ -1,4 +1,12 @@
-# NodeHost v0.2.0 implementation status
+# NodeHost implementation status
+
+## Advanced process and project management
+
+The phase adds generation-scoped supervision, separate install and bulk progress, bounded restart policies, execution history, trusted npm commands, local health probes, encrypted environment profiles, dependency fingerprints, verified runtime assets, rotated logs, foreground-service counts, boot opt-in and Flutter event reconciliation. The [v0.3.0 architecture](V0.3.0_Architecture.md) records API contracts and supported behavior. The [device acceptance report](Device_Test_Results.md) records actual results and blockers.
+
+Live named tunnel routing, Cloudflare Access visitor policy and execution on a physical 16 KiB Android device remain pending. Actual reboot and device policy acceptance require separate verification.
+
+## v0.2.0 baseline results
 
 ## Runtime and device
 

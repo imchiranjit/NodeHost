@@ -1,0 +1,11 @@
+{
+  "name": "nodehost-advanced-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "custom": "node --max-old-space-size=256 server.js",
+    "prestart": "node -e 'process.exit(77)'",
+    "desktop": "cross-env PORT=3000 node server.js"
+  }
+}

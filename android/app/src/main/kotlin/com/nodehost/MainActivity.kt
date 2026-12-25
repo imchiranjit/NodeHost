@@ -6,12 +6,24 @@ import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.EventChannel
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val manager by lazy { Manager.get(this) }
+    private val io = Executors.newSingleThreadExecutor()
+    private var stream: EventChannel? = null
+    private var streamHandler: EventChannel.StreamHandler? = null
     private var picker: MethodChannel.Result? = null
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        streamHandler = manager.events.handler()
+        stream = EventChannel(engine.dartExecutor.binaryMessenger, "nodehost/events/v1").also {
+            it.setStreamHandler(streamHandler)
+        }
         MethodChannel(engine.dartExecutor.binaryMessenger,"nodehost/control/v1").setMethodCallHandler { call, result ->
             if (call.method == "project.pick") {
                 if (picker != null) { result.error("BUSY","Picker already open",null); return@setMethodCallHandler }
@@ -23,17 +35,73 @@ class MainActivity : FlutterActivity() {
                 return@setMethodCallHandler
             }
             val args = call.arguments as? Map<*, *> ?: emptyMap<String,Any>()
-            if (call.method == "project.exportDestination") {
-                if (picker != null) { result.error("BUSY","Picker already open",null); return@setMethodCallHandler }
+            if (call.method == "environment.pickFile") {
+                if (picker != null) { result.error("BUSY", "Picker already open", null); return@setMethodCallHandler }
                 picker = result
-                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                    type = "application/zip"; addCategory(Intent.CATEGORY_OPENABLE)
-                    putExtra(Intent.EXTRA_TITLE, "nodehost-project.zip")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    type = "*/*"
+                    addCategory(Intent.CATEGORY_OPENABLE)
                 }, 41)
                 return@setMethodCallHandler
             }
-            val id = args["id"]?.toString().orEmpty()
-            if (call.method in listOf("server.start","server.restart","deps.install")) {
+            if (call.method == "project.exportDestination" || call.method == "text.exportDestination") {
+                if (picker != null) { result.error("BUSY","Picker already open",null); return@setMethodCallHandler }
+                picker = result
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    val zip = call.method == "project.exportDestination"
+                    type = if (zip) "application/zip" else "text/plain"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    putExtra(Intent.EXTRA_TITLE, if (zip) "nodehost-project.zip" else args["name"] as? String ?: "nodehost.txt")
+                }, 41)
+                return@setMethodCallHandler
+            }
+            if (call.method == "text.write") {
+                io.execute {
+                    try {
+                        val text = args["text"] as? String ?: ""
+                        val uri = Uri.parse(args["uri"] as? String ?: "")
+                        require(text.length <= 1048576 && uri.scheme == "content") { "Invalid text export" }
+                        requireNotNull(contentResolver.openOutputStream(uri, "wt")).use { it.write(text.toByteArray()) }
+                        runOnUiThread { result.success(null) }
+                    } catch (error: Exception) {
+                        runOnUiThread { result.error("EXPORT_FAILED", error.message, null) }
+                    }
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "settings.battery") {
+                try {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    result.success(null)
+                } catch (_: Exception) {
+                    result.error("UNAVAILABLE", "This device has no battery optimization settings screen", null)
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "settings.notifications") {
+                if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 42)
+                result.success(null)
+                return@setMethodCallHandler
+            }
+            if (call.method == "project.inspect" || call.method == "project.discard") {
+                io.execute {
+                    val job = java.util.UUID.randomUUID().toString()
+                    manager.events.emit("job.progress", payload = mapOf("jobId" to job, "state" to "RUNNING", "action" to call.method))
+                    try {
+                        val value = if (call.method == "project.inspect") manager.inspect(args["uri"].toString())
+                            else manager.discard(args["inspectionId"].toString())
+                        manager.events.emit("job.finished", payload = mapOf("jobId" to job, "status" to "SUCCEEDED"))
+                        runOnUiThread { result.success(value.takeUnless { it is Unit }) }
+                    } catch (error: Exception) {
+                        manager.events.emit("job.finished", payload = mapOf("jobId" to job, "status" to "FAILED"))
+                        runOnUiThread { result.error("IMPORT_FAILED", error.message ?: "Could not read ZIP", null) }
+                    }
+                }
+                return@setMethodCallHandler
+            }
+            val id = args["id"] as? String ?: ""
+            if (call.method in setOf("server.start", "server.restart", "server.startAll", "server.restartAll", "server.restoreBoot",
+                "deps.install", "tunnel.start", "tunnel.restart")) {
                 try { startForegroundService(Intent(this,HostingService::class.java)) }
                 catch(e: Exception) { result.error("SERVICE",e.message,null); return@setMethodCallHandler }
             }
@@ -41,19 +109,99 @@ class MainActivity : FlutterActivity() {
                 try {
                     val value: Any? = when (call.method) {
                         "runtime.info" -> manager.info()
-                        "project.inspect" -> manager.inspect(args["uri"].toString())
-                        "project.discard" -> manager.discard(args["inspectionId"].toString())
-                        "project.commit" -> manager.commit(args["inspectionId"].toString(), args["config"] as Map<*, *>)
+                        "runtime.verify", "runtime.repair" -> {
+                            manager.verifyRuntime(call.method == "runtime.repair") { outcome ->
+                                runOnUiThread {
+                                    outcome.fold(result::success) { error ->
+                                        val message = error.message ?: "Runtime verification failed"
+                                        result.error(errorCode(message), message, null)
+                                    }
+                                }
+                            }
+                            return@execute
+                        }
+                        "settings.get" -> manager.settings.read().snapshot() +
+                            ("ignoringBatteryOptimizations" to getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName))
+                        "settings.update" -> manager.settings.update(args)
+                        "project.commit" -> manager.commit(args["inspectionId"] as? String ?: "",
+                            requireNotNull(args["config"] as? Map<*, *>) { "INVALID_ARGUMENT: Supply the project configuration" })
                         "project.list", "server.snapshot" -> manager.list()
-                        "project.update" -> manager.update(id,args["config"] as Map<*, *>)
+                        "project.update", "server.configure" -> {
+                            val config = if ("config" in args) requireNotNull(args["config"] as? Map<*, *>) {
+                                "INVALID_ARGUMENT: Expected a configuration map"
+                            } else args
+                            manager.update(id, config)
+                        }
                         "project.delete" -> manager.remove(id)
                         "project.export" -> manager.export(id,args["uri"].toString())
-                        "server.start" -> manager.start(id)
-                        "server.stop", "job.cancel" -> manager.stop(id)
-                        "server.restart" -> manager.stop(id,true)
-                        "server.stopAll" -> manager.stopAll()
-                        "deps.install" -> manager.install(id)
-                        "logs.read" -> manager.readLogs(id)
+                        "server.start" -> { manager.start(id); mapOf("accepted" to true, "id" to id) }
+                        "server.stop" -> { manager.stop(id); mapOf("accepted" to true, "id" to id) }
+                        "server.restart" -> { manager.stop(id, true); mapOf("accepted" to true, "id" to id) }
+                        "server.startAll", "server.stopAll", "server.restartAll", "server.restoreBoot" -> {
+                            val action = when (call.method) {
+                                "server.startAll" -> BulkOperations.Action.START
+                                "server.stopAll" -> BulkOperations.Action.STOP
+                                "server.restartAll" -> BulkOperations.Action.RESTART
+                                else -> BulkOperations.Action.RESTORE
+                            }
+                            val selection = if ("ids" in args) {
+                                requireNotNull(args["ids"] as? List<*>) { "INVALID_ARGUMENT: Expected a list of project IDs" }
+                                    .map { requireNotNull(it as? String) { "INVALID_ARGUMENT: Expected a project ID" } }
+                            } else null
+                            manager.startBulk(action, selection)
+                        }
+                        "job.get" -> manager.bulkStatus(args["jobId"] as? String ?: "")
+                        "server.getHealth" -> manager.getHealth(id)
+                        "server.checkHealth" -> manager.checkHealth(id)
+                        "server.getHistory" -> manager.getHistory(id, (args["limit"] as? Number)?.toInt() ?: 100)
+                        "server.clearHistory" -> {
+                            require(args["confirmed"] == true) { "CONFIRMATION_REQUIRED: Confirm history removal" }
+                            manager.clearHistory(id, (args["before"] as? Number)?.toLong() ?: Long.MAX_VALUE)
+                        }
+                        "environment.listProfiles", "environment.createProfile", "environment.updateProfile",
+                        "environment.deleteProfile", "environment.setActiveProfile", "environment.setVariable",
+                        "environment.deleteVariable", "environment.revealVariable", "environment.import",
+                        "environment.export" -> {
+                            val fromFile = if (call.method == "environment.import" && args["uri"] is String) {
+                                val uri = Uri.parse(args["uri"] as String)
+                                require(uri.scheme == "content") { "INVALID_ARGUMENT: Select a file through Android Documents" }
+                                val data = requireNotNull(contentResolver.openInputStream(uri)).use { input ->
+                                    val buffer = ByteArray(262145)
+                                    var length = 0
+                                    while (length < buffer.size) {
+                                        val count = input.read(buffer, length, buffer.size - length)
+                                        if (count < 0) break
+                                        length += count
+                                    }
+                                    require(length < buffer.size) { "INVALID_CONFIG: Environment file is too large" }
+                                    String(buffer, 0, length, Charsets.UTF_8)
+                                }
+                                args + ("text" to data)
+                            } else args
+                            manager.environment.command(call.method.substringAfter('.'), id, fromFile)
+                        }
+                        "environment.copyVariable" -> {
+                            val value = manager.environment.command("revealVariable", id, args) as String
+                            runOnUiThread {
+                                val clip = android.content.ClipData.newPlainText("NodeHost secret", value)
+                                clip.description.extras = android.os.PersistableBundle().apply {
+                                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                                }
+                                getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+                                result.success(null)
+                            }
+                            return@execute
+                        }
+                        "deps.getStatus", "deps.verify" -> manager.dependencyStatus(id)
+                        "deps.install" -> mapOf("jobId" to manager.install(id), "status" to "INSTALLING")
+                        "deps.cancel", "job.cancel" -> manager.cancelInstall(id, args["jobId"] as? String)
+                        "logs.read", "logs.search", "logs.export" -> manager.readLogs(id,
+                            args["query"] as? String ?: "", args["stream"] as? String, args["runId"] as? String,
+                            export = call.method == "logs.export")
+                        "logs.clear" -> {
+                            require(args["confirmed"] == true) { "CONFIRMATION_REQUIRED: Confirm log removal" }
+                            manager.clearLogs(id)
+                        }
                         "tunnel.runtimeInfo" -> manager.tunnels.runtimeInfo()
                         "tunnel.configure" -> manager.tunnels.configure(id, args)
                         "tunnel.start" -> manager.tunnels.start(id, args["confirmed"] == true)
@@ -89,9 +237,31 @@ class MainActivity : FlutterActivity() {
                         else -> { runOnUiThread { result.notImplemented() }; return@execute }
                     }
                     runOnUiThread { result.success(if (value is Unit) null else value) }
-                } catch(e: Exception) { runOnUiThread { result.error("NODEHOST",e.message ?: "Operation failed",null) } }
+                } catch(e: Exception) {
+                    val message = e.message ?: "Operation failed"
+                    runOnUiThread { result.error(errorCode(message, e), message, null) }
+                }
             }
         }
+    }
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        streamHandler?.onCancel(null)
+        stream?.setStreamHandler(null)
+        streamHandler = null
+        stream = null
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nodehost/control/v1").setMethodCallHandler(null)
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onDestroy() {
+        io.shutdown()
+        super.onDestroy()
+    }
+
+    private fun errorCode(message: String, error: Throwable? = null): String {
+        val prefix = message.substringBefore(':')
+        return if (prefix.matches(Regex("[A-Z][A-Z0-9_]{2,40}"))) prefix
+            else if (error is IllegalArgumentException) "INVALID_ARGUMENT" else "NODEHOST"
     }
     @Deprecated("Activity result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

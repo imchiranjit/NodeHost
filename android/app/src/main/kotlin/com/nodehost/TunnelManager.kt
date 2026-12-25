@@ -13,6 +13,8 @@ class TunnelManager(
     private val projectDir: (String) -> File,
     private val projectPort: (String) -> Int,
     private val readyPort: (String) -> Int?,
+    private val limit: () -> Int,
+    private val events: EventStream,
 ) {
     private val logs = TunnelLogCollector()
     private val probes = Executors.newFixedThreadPool(6)
@@ -67,6 +69,7 @@ class TunnelManager(
         projectPort(id)
         require(confirmed) { "Confirm remote exposure before starting the tunnel." }
         require(!active(id)) { "Tunnel is already active." }
+        require(sessions.size < limit()) { "CONCURRENCY_LIMIT: Concurrent tunnel limit reached" }
         val row = requireNotNull(repository.get(id)?.takeIf { it.enabled }) { "Enable remote access first." }
         val port = requireNotNull(readyPort(id)) { "Start the local server and wait for it to be ready." }
         val config = row.config()
@@ -80,7 +83,7 @@ class TunnelManager(
         val now = SystemClock.elapsedRealtime()
         val session = Session(process, ++generation, now, config, config.hostname?.let { "https://$it" })
         sessions[id] = session
-        states[id] = TunnelState(TunnelPhase.STARTING, session.generation, session.url, now)
+        publish(id, TunnelState(TunnelPhase.STARTING, session.generation, session.url, now))
         logs.append(dir, "[NodeHost] Starting connector")
         readers.execute {
             runCatching {
@@ -94,7 +97,7 @@ class TunnelManager(
                             if (connector != null) session.connectorId = connector
                             if (url != null && session.url == null) {
                                 session.url = url
-                                states[id] = states.getValue(id).copy(publicUrl = url)
+                                publish(id, states.getValue(id).copy(publicUrl = url))
                             }
                         }
                     }
@@ -126,11 +129,14 @@ class TunnelManager(
         session.stopping = true
         session.failure = failure
         session.url = null
-        states[id] = TunnelState(TunnelPhase.STOPPING, session.generation, error = failure)
+        publish(id, TunnelState(TunnelPhase.STOPPING, session.generation, error = failure))
         // The native launcher sends SIGTERM to its child group, then SIGKILL after five seconds.
         // Closing the Process streams via destroy() is safe once the launcher has its own handles.
         session.process.destroy()
     }
+
+    fun activeCount() = sessions.size
+    fun phase(id: String) = states[id]?.phase ?: TunnelPhase.STOPPED
 
     fun active(id: String) = sessions.containsKey(id)
 
@@ -161,13 +167,13 @@ class TunnelManager(
                 sessions.remove(id)
                 val code = session.process.exitValue()
                 val failure = session.failure ?: if (session.stopping) null else "Connector exited ($code). See tunnel logs."
-                states[id] = TunnelState(
+                publish(id, TunnelState(
                     if (failure == null) TunnelPhase.STOPPED else TunnelPhase.FAILED, session.generation,
                     error = failure,
-                )
+                ))
                 logs.append(projectDir(id), "[NodeHost] Connector exited ($code)")
                 if (session.restart) runCatching { start(id, true) }.onFailure {
-                    states[id] = TunnelState(TunnelPhase.FAILED, session.generation, error = it.message)
+                    publish(id, TunnelState(TunnelPhase.FAILED, session.generation, error = it.message))
                 }
                 continue
             }
@@ -203,13 +209,13 @@ class TunnelManager(
                     session.connectedAtLeastOnce = true
                     session.disconnectedAt = null
                     if (state.phase != TunnelPhase.CONNECTED) session.nextPublicProbe = 0
-                    states[id] = state.copy(phase = TunnelPhase.CONNECTED)
+                    publish(id, state.copy(phase = TunnelPhase.CONNECTED))
                 } else if (session.connectedAtLeastOnce) {
                     if (session.disconnectedAt == null) {
                         session.disconnectedAt = SystemClock.elapsedRealtime()
                         session.connectionEpoch++
                     }
-                    states[id] = state.copy(phase = TunnelPhase.RECONNECTING, publicVerified = false)
+                    publish(id, state.copy(phase = TunnelPhase.RECONNECTING, publicVerified = false))
                 }
             }
         }
@@ -229,9 +235,18 @@ class TunnelManager(
                 session.publicProbePending = false
                 val state = states.getValue(id)
                 if (session.connectionEpoch == epoch && state.phase == TunnelPhase.CONNECTED) {
-                    states[id] = state.copy(publicVerified = verified)
+                    publish(id, state.copy(publicVerified = verified))
                 }
             }
+        }
+    }
+
+    private fun publish(id: String, state: TunnelState) {
+        val previous = states.put(id, state)
+        if (previous == state) return
+        events.emit("tunnel.state", id, state.generation, mapOf("phase" to state.phase.name, "publicVerified" to state.publicVerified))
+        if (previous?.publicUrl != state.publicUrl) {
+            events.emit("tunnel.urlChanged", id, state.generation, mapOf("publicUrl" to state.publicUrl))
         }
     }
 

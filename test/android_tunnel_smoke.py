@@ -44,7 +44,10 @@ def verify(urls, closed=False):
     for name, port in (("basic", 19300), ("express", 19302)):
         url = urls[name + "Url"]
         assert QUICK_URL.fullmatch(url), "Unexpected fixture endpoint"
-        for attempt in range(8):
+        # A registered connector and fresh Quick Tunnel URL can precede workstation
+        # DNS visibility. Use elapsed time so fast lookup failures get a full retry window.
+        deadline = time.monotonic() + (35 if closed else 55)
+        while time.monotonic() < deadline:
             response = subprocess.run(
                 ["curl", "--silent", "--show-error", "--max-time", "6", "--write-out", "\n%{http_code}", url],
                 capture_output=True, text=True,
@@ -60,10 +63,12 @@ def verify(urls, closed=False):
                     assert result["pid"] == urls[name + "Pid"], result
                     print(f"External HTTPS matched {name} on port {port}", flush=True)
                     break
-            if attempt < 7:
-                time.sleep(1)
+            time.sleep(2)
         else:
-            raise AssertionError(f"{name} {'closure' if closed else 'response'} did not verify (HTTP {status})")
+            raise AssertionError(
+                f"{name} {'closure' if closed else 'response'} did not verify "
+                f"(HTTP {status}, curl exit {response.returncode})"
+            )
 
 
 def main():

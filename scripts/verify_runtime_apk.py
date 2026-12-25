@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Verify the runtime manifest against the APK and report its native and npm digests."""
+
+import hashlib
+import json
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as apk:
+    assert apk.testzip() is None, "ZIP CRC verification failed"
+    manifest = json.loads(apk.read("assets/nodehost-runtime.json"))
+    assert manifest["format"] == 1
+    manifest_paths = {}
+    for relative, expected in manifest["files"].items():
+        category, path = relative.split("/", 1)
+        entry = ("assets/" if category == "asset" else "lib/arm64-v8a/") + path
+        actual = hashlib.sha256(apk.read(entry)).hexdigest()
+        assert actual == expected, f"Manifest hash mismatch in {entry}"
+        manifest_paths[entry] = actual
+        if category == "native":
+            print(f"{actual}  {path}")
+
+    npm = sorted(name for name in apk.namelist() if name.startswith("assets/runtime/npm/") and not name.endswith("/"))
+    assert npm, "Bundled npm is missing"
+    assert any("/__generated__/" in name for name in npm), "npm Sigstore generated modules are missing"
+    combined = hashlib.sha256()
+    for name in npm:
+        combined.update(name.encode() + b"\0" + bytes.fromhex(manifest_paths[name]))
+    for entry in ("libnode_exec.so", "libnh_launch.so", "libcloudflared_exec.so"):
+        assert f"lib/arm64-v8a/{entry}" in manifest_paths, f"Missing native artifact {entry}"
+    print(f"{combined.hexdigest()}  npm ({len(npm)} files)")

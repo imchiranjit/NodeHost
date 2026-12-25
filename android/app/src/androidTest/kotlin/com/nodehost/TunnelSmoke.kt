@@ -30,7 +30,7 @@ class TunnelSmoke : Instrumentation() {
         var failure: Throwable? = null
         try {
             manager = Manager.get(targetContext)
-            runSmoke()
+            if (args.getString("suite") == "advanced") AdvancedSmoke(this, manager).run() else runSmoke()
         } catch (error: Throwable) {
             failure = error
             report.putString("failure", android.util.Log.getStackTraceString(error))
@@ -66,11 +66,11 @@ class TunnelSmoke : Instrumentation() {
         val esm = fixture("esm", "index.mjs", 19301)
         val express = fixture("express", "server.js", 19302)
         task { manager.install(express) }
-        await("npm install", 75_000) { state(express) in listOf("STOPPED", "FAILED") }
-        check(state(express) == "STOPPED") { task { manager.readLogs(express) } }
+        await("npm install", 75_000) { task { manager.dependency(express).status } != "INSTALLING" }
+        check(task { manager.dependency(express).status } == "READY") { task { manager.readLogs(express) } }
         task { manager.install(express) }
-        await("npm ci", 75_000) { state(express) in listOf("STOPPED", "FAILED") }
-        check(state(express) == "STOPPED") { task { manager.readLogs(express) } }
+        await("npm ci", 75_000) { task { manager.dependency(express).status } != "INSTALLING" }
+        check(task { manager.dependency(express).status } == "READY") { task { manager.readLogs(express) } }
         signal("npm_install_and_ci")
 
         for (id in created) task { manager.start(id) }
@@ -153,14 +153,16 @@ class TunnelSmoke : Instrumentation() {
         check(local(19300).getInt("pid") == basicBody.getInt("pid"))
         check(tunnel(express)["connectorConnected"] == true)
 
-        task { manager.stop(express) }
-        check(tunnel(express)["publicUrl"] == null)
-        await("origin and connector stopped", 15_000) {
+        // Signal only the fixture we just identified by its live origin response.
+        check(local(19302).getInt("pid") == expressBody.getInt("pid"))
+        android.os.Process.sendSignal(expressBody.getInt("pid"), 9)
+        await("crashed origin and connector stopped", 15_000) {
             val nodeState = state(express)
-            val connectorState = tunnel(express)["phase"]
-            check(nodeState != "STOPPED" || connectorState == "STOPPED")
-            nodeState == "STOPPED"
+            val connector = tunnel(express)
+            check(nodeState != "FAILED" || connector["phase"] == "STOPPED" && connector["publicUrl"] == null)
+            nodeState == "FAILED"
         }
+        signal("crash_closed_connector_before_terminal_origin_state")
         check(runCatching { local(19302) }.isFailure)
         check(local(19301).getInt("port") == 19301)
         hostBarrier("closed", JSONObject().put("basicUrl", basicRestart["publicUrl"])
@@ -205,7 +207,7 @@ class TunnelSmoke : Instrumentation() {
     private fun hostBarrier(name: String, data: JSONObject) {
         signal(name, data)
         val reply = File(targetContext.cacheDir, "tunnel-smoke-$name-ack")
-        await("host verification $name", 85_000) { reply.isFile }
+        await("host verification $name", 125_000) { reply.isFile }
     }
 
     private fun state(id: String) = task {

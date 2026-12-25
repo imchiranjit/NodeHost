@@ -1,21 +1,14 @@
 # NodeHost — Android Node.js Server Manager
 
-An Android-first Flutter source project implementing the core of the supplied architecture. Import Node.js ZIPs, inspect package metadata, configure independent ports and launch separate processes with a Kotlin foreground supervisor. No Termux integration.
+NodeHost v0.3.0 imports trusted Node.js ZIPs and runs them on ARM64 Android. It includes a bundled Node.js runtime, npm, a native process-group supervisor and optional Cloudflare Tunnel hosting.
 
-**NodeHost v0.2.0** bundles an Android ARM64 Cloudflare connector alongside Node.js v26.13.0 and npm v11.6.2 when the runtime preparation scripts are run. See [implementation status](docs/Implementation_Status.md) for the physical-device results.
+- Search and filter projects, select multiple projects, and follow the outcome of each bulk start, stop or restart.
+- Launch a CommonJS or ESM entry file with separate Node flags and script arguments, or opt in to a compatible package.json script.
+- Configure local readiness and health probes, restart limits, timeouts, and boot restoration per project.
+- Manage environment profiles with encrypted secrets. Inspect execution history and search bounded, redacted logs.
+- Install or cancel npm jobs independently. Use Settings to verify APK runtime assets or rebuild the extracted npm bundle.
 
-## Implemented source
-
-- Flutter Material 3 adaptive light/dark dashboard, import/configuration screen, live log viewer.
-- Native SAF ZIP picker and source export, validated bounded ZIP extraction (Commons Compress), package.json metadata and simple Node script entry detection.
-- Room SQLite project configuration, independent port and environment settings.
-- Kotlin process registry with three concurrent jobs, port reservation/probe, start, stop, restart, cancel npm installation and stop-all.
-- Native C wrapper that launches each project in its own process group and handles graceful termination, group cleanup and parent-death signals on Linux/Android.
-- Bundled npm CLI integration (requires supplying npm assets), ci/install with lifecycle scripts disabled.
-- Foreground service with persistent notification and stop-all action.
-- Stdout and stderr collection, bounded line lengths, log rotation, tail and best-effort redaction.
-- CommonJS, ESM and Express ZIP fixtures.
-- Export excludes node_modules, .git, .env-prefixed files, symbolic links and UI configuration. Project source can still contain secrets.
+See the [architecture](docs/V0.3.0_Architecture.md), [implementation status](docs/Implementation_Status.md), and [device test results](docs/Device_Test_Results.md).
 
 ## Build environment
 
@@ -57,6 +50,7 @@ export ANDROID_NDK_HOME=/path/to/ndk/28.2.13676358
 ```sh
 flutter analyze --no-fatal-infos
 flutter build apk --debug --target-platform android-arm64
+python3 scripts/verify_runtime_apk.py build/app/outputs/flutter-apk/app-debug.apk
 ./scripts/verify_cloudflared.sh build/app/outputs/flutter-apk/app-debug.apk
 adb install -r build/app/outputs/flutter-apk/app-debug.apk
 ```
@@ -83,37 +77,34 @@ The phone needs outbound access to the provisioning API and the edge. If Android
 
 For LAN access, select all interfaces and use the Android device's network IP from another device. Imported apps must honor HOST/PORT; this setting is not a firewall. A TCP probe is only observed reachability, not proof of listener identity.
 
-## Startup scripts
+## Launch commands and dependencies
 
-Supported launch mode is direct Node entry file. Scripts such as "start": "node server.js" supply entry suggestions; arbitrary npm start shell commands, prestart, poststart, nodemon, build scripts and command arguments are not implemented. Install jobs run npm ci when package-lock exists, otherwise npm install, always with --ignore-scripts. Projects requiring native addons or lifecycle scripts may not work. The app deliberately does not silently rewrite ports or execute arbitrary shell commands. Edit source externally and reimport if necessary.
+**Node entry file** passes Node flags before the contained script path and passes each script argument as a separate value. Use `--option=value` for flags with values. NodeHost injects `PORT` and `HOST`. The application must bind to those settings.
+
+**npm script** runs the selected package.json script from the configured working directory using Android’s `/system/bin/sh`. Trust must be confirmed per project. Use a simple `node` command, such as `node server.js` or `node --max-old-space-size=256 server.js`. Node resolves to the APK executable through a symlink on the command path. Invoking that executable through `process.execPath` can also work. npm pre- and post-scripts, desktop command chains, package binary shebangs targeting `/usr/bin/env`, node-gyp and non-Android native addons are outside this supported launch mode. Select a Node entry or adjust the project on a development machine when a script is incompatible.
+
+Dependency installation uses `npm ci` with a lockfile and `npm install` otherwise, including development dependencies and keeping lifecycle scripts disabled. The fingerprint includes the manifests, applicable npm settings, bundled runtime identity and Android ABI. The status distinguishes stale, installing, ready, failed and cancelled operations.
+
+## Security and remote access
+
+Only import trusted code. Projects share the Android app UID and can access other projects’ private files. Environment profiles store secrets with Android Keystore-backed AES-GCM. Use the explicit Reveal or Copy secret controls in Environment. Profile exports omit secrets, source ZIPs omit environment configuration and `.env*` files, and Android backup and transfer rules exclude app data. Project source can still contain embedded credentials. Keep secrets out of command arguments and application output.
+
+Server and health configuration default to loopback. Localhost is reachable by other apps on the device. Use application authentication where needed. Tunnel setup, crash recovery with a connector, and boot restoration with a connector each require their relevant opt-in. See [environment security](docs/Environment_Security.md) and [background execution](docs/Android_Background_Execution.md).
 
 ## Project layout
 
-```
-lib/main.dart                  Flutter UI
-lib/platform.dart              MethodChannel wrapper
-android/app/src/main/kotlin/com/nodehost/
-  MainActivity.kt              SAF and platform bridge
-  HostingService.kt            foreground notification
-  Manager.kt                   serialized supervisor and jobs
-  Importer.kt                  ZIP inspection and staging
-  Store.kt                     Room persistence
-native/launcher.c              process group launcher
-scripts/                       environment preparation
-fixtures/                      test source and ready-to-import ZIPs
-test/host_smoke.py              portable integration smoke test
-docs/Architecture.md           architecture and runtime design
-docs/Implementation_Status.md  deviations and validation
-```
-
-## Security model
-
-Only import trusted code. All Node processes share the app UID and can access other project files and sensitive data. Separate processes are for lifecycle control, not isolation. Localhost is not authentication. Do not expose arbitrary servers on public networks. Environment variables are stored in the app-private database **in plaintext** in this MVP; do not store valuable credentials. Android backup is disabled, but this is not encryption. Log redaction is best effort and source exports may contain secrets. npm scripts are disabled, but packages still execute when required by the running server.
+- `lib/features/` contains the dashboard, launch and recovery settings, environment, details, logs, and app settings.
+- `android/app/src/main/kotlin/com/nodehost/` contains the Flutter bridge, supervisor, process registry, native runtime and dependency adapters, Room repositories, and tunnel integration.
+- `native/` and `scripts/` contain the launcher and reproducible runtime build and verification scripts.
+- `fixtures/`, `test/` and `android/app/src/androidTest/` contain portable and physical-device regression coverage.
 
 ## Portable verification
 
 ```sh
+flutter analyze --no-fatal-infos
+flutter test
 python3 test/host_smoke.py
+python3 test/host_launcher.py
 ```
 
 Requires host GCC, Python 3 and Node.js. The test builds the launcher for the host, runs two real Node servers on different ephemeral ports, stops one while the other responds, and starts it again. This is not an Android test.
@@ -126,5 +117,7 @@ The separate instrumentation APK imports the checked-in fixture ZIPs. A workstat
 ```sh
 (cd android && ./gradlew :app:assembleDebugAndroidTest)
 adb install -r build/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w -r -e suite advanced com.nodehost.test/com.nodehost.TunnelSmoke
 python3 test/android_tunnel_smoke.py --authorize-fixtures
+python3 test/android_background_smoke.py
 ```
