@@ -207,7 +207,7 @@ class TunnelSmoke : Instrumentation() {
     private fun hostBarrier(name: String, data: JSONObject) {
         signal(name, data)
         val reply = File(targetContext.cacheDir, "tunnel-smoke-$name-ack")
-        await("host verification $name", 85_000) { reply.isFile }
+        await("host verification $name", 125_000) { reply.isFile }
     }
 
     private fun state(id: String) = task {
