@@ -123,9 +123,15 @@ class MainActivity : FlutterActivity() {
                         "settings.get" -> manager.settings.read().snapshot() +
                             ("ignoringBatteryOptimizations" to getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName))
                         "settings.update" -> manager.settings.update(args)
-                        "project.commit" -> manager.commit(args["inspectionId"].toString(), args["config"] as Map<*, *>)
+                        "project.commit" -> manager.commit(args["inspectionId"] as? String ?: "",
+                            requireNotNull(args["config"] as? Map<*, *>) { "INVALID_ARGUMENT: Supply the project configuration" })
                         "project.list", "server.snapshot" -> manager.list()
-                        "project.update", "server.configure" -> manager.update(id, args["config"] as? Map<*, *> ?: args)
+                        "project.update", "server.configure" -> {
+                            val config = if ("config" in args) requireNotNull(args["config"] as? Map<*, *>) {
+                                "INVALID_ARGUMENT: Expected a configuration map"
+                            } else args
+                            manager.update(id, config)
+                        }
                         "project.delete" -> manager.remove(id)
                         "project.export" -> manager.export(id,args["uri"].toString())
                         "server.start" -> { manager.start(id); mapOf("accepted" to true, "id" to id) }
@@ -138,10 +144,10 @@ class MainActivity : FlutterActivity() {
                                 "server.restartAll" -> BulkOperations.Action.RESTART
                                 else -> BulkOperations.Action.RESTORE
                             }
-                            val selection = (args["ids"] as? List<*>)?.map {
-                                require(it is String) { "INVALID_ARGUMENT: Expected project IDs" }
-                                it
-                            }
+                            val selection = if ("ids" in args) {
+                                requireNotNull(args["ids"] as? List<*>) { "INVALID_ARGUMENT: Expected a list of project IDs" }
+                                    .map { requireNotNull(it as? String) { "INVALID_ARGUMENT: Expected a project ID" } }
+                            } else null
                             manager.startBulk(action, selection)
                         }
                         "job.get" -> manager.bulkStatus(args["jobId"] as? String ?: "")

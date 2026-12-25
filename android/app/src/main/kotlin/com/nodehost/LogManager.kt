@@ -5,30 +5,34 @@ import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class LogManager(
     private val directory: (String) -> File,
     private val settings: HostingSettings,
     private val events: EventStream,
 ) {
-    private data class Entry(val project: String, val time: Long, val run: String?, val generation: Long?,
+    private data class Entry(val project: String, val time: Long, val order: Long, val run: String?, val generation: Long?,
                              val stream: String, val message: String) {
         fun fields() = mapOf("projectId" to project, "timestamp" to time, "runId" to run,
             "generation" to generation, "stream" to stream, "message" to message)
     }
 
     private val queue = ArrayBlockingQueue<Entry>(512)
-    private val dropped = AtomicInteger()
+    private val dropped = ConcurrentHashMap<String, AtomicInteger>()
+    private val order = AtomicLong()
     private val disk = Any()
+    private val cleared = mutableMapOf<String, Long>()
 
     init {
         Thread(::write, "NodeHost logs").apply { isDaemon = true; start() }
     }
 
     fun append(id: String, stream: String, message: String, run: String? = null, generation: Long? = null) {
-        if (!queue.offer(Entry(id, System.currentTimeMillis(), run, generation, stream, message.take(8192)))) {
-            dropped.incrementAndGet()
+        if (!queue.offer(Entry(id, System.currentTimeMillis(), order.incrementAndGet(), run, generation, stream, message.take(8192)))) {
+            dropped.computeIfAbsent(id) { AtomicInteger() }.incrementAndGet()
         }
     }
 
@@ -89,6 +93,7 @@ class LogManager(
                     val dir = directory(id)
                     if (dir.parentFile?.isDirectory != true) continue
                     for (entry in group) {
+                        if (entry.order <= (cleared[id] ?: 0)) continue
                         runCatching {
                             check(dir.isDirectory || dir.mkdir())
                             val file = File(dir, "entries.jsonl")
@@ -96,10 +101,10 @@ class LogManager(
                             if (file.length() + record.toByteArray().size > limits.logBytes) rotate(dir, limits.logFiles)
                             file.appendText(record)
                             persisted.add(entry)
-                        }.onFailure { dropped.incrementAndGet() }
+                        }.onFailure { dropped.computeIfAbsent(id) { AtomicInteger() }.incrementAndGet() }
                     }
                 }
-                val lost = dropped.getAndSet(0)
+                val lost = dropped[id]?.getAndSet(0) ?: 0
                 events.emit("log.batch", id, payload = mapOf(
                     "entries" to persisted.map { it.fields() + ("message" to it.message.take(512)) }, "dropped" to lost,
                 ))
@@ -153,6 +158,8 @@ class LogManager(
     }
 
     fun clear(id: String) = synchronized(disk) {
+        cleared[id] = order.get()
+        dropped.remove(id)
         queue.removeAll { it.project == id }
         directory(id).listFiles().orEmpty().filter {
             it.name in setOf("previous.log", "current.log", "entries.jsonl") || it.name.matches(Regex("""entries\.\d+\.jsonl"""))
