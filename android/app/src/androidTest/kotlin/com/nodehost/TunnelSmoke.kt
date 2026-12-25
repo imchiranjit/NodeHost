@@ -30,7 +30,11 @@ class TunnelSmoke : Instrumentation() {
         var failure: Throwable? = null
         try {
             manager = Manager.get(targetContext)
-            if (args.getString("suite") == "advanced") AdvancedSmoke(this, manager).run() else runSmoke()
+            when (args.getString("suite")) {
+                "advanced" -> AdvancedSmoke(this, manager).run()
+                "files" -> FileSmoke(this, manager, fixture("basic", "server.js", 19310)).run()
+                else -> runSmoke()
+            }
         } catch (error: Throwable) {
             failure = error
             report.putString("failure", android.util.Log.getStackTraceString(error))

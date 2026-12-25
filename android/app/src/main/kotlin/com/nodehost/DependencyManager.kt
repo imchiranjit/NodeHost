@@ -33,7 +33,9 @@ class DependencyManager(private val dao: DependencyDao, private val runtime: Run
         if (row?.status in setOf("INSTALLING", "FAILED", "CANCELLED")) return requireNotNull(row)
         val pkg = File(source, "package.json")
         if (!pkg.isFile || pkg.length() > 1024 * 1024) return DependencyRow(id, "STALE", null, null, "Invalid package.json")
-        val data = JSONObject(pkg.readText())
+        val data = runCatching { JSONObject(pkg.readText()) }.getOrElse {
+            return DependencyRow(id, "STALE", null, null, "Invalid package.json")
+        }
         val needs = listOf("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
             .any { (data.optJSONObject(it)?.length() ?: 0) > 0 } || data.has("workspaces")
         if (!needs) return DependencyRow(id, "NOT_REQUIRED", null, row?.jobId, null)
@@ -62,6 +64,8 @@ class DependencyManager(private val dao: DependencyDao, private val runtime: Run
                 if (oldFormat) "ignore-scripts,include=dev" else "ignore-scripts,include=dev,strict-ssl=true")
         return RuntimeManager.hash(inputs.joinToString("\n").byteInputStream())
     }
+
+    fun invalidate(id: String) = dao.put(DependencyRow(id, "STALE", null, null, "Dependency inputs changed"))
 
     fun begin(id: String, job: String) = dao.put(DependencyRow(id, "INSTALLING", null, job, null))
 

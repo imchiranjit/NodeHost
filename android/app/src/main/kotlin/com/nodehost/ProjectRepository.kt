@@ -1,13 +1,9 @@
 package com.nodehost
 
 import android.content.Context
-import android.net.Uri
 import org.json.JSONObject
 import java.io.File
-import java.nio.file.Files
 import java.util.UUID
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 class ProjectRepository(
     private val context: Context, base: File, private val store: Store, private val environment: EnvironmentManager,
@@ -85,22 +81,6 @@ class ProjectRepository(
         store.runInTransaction {
             db.put(ProjectRow(id, old.toString()))
             environment.saveLegacy(id, legacyValues)
-        }
-    }
-    fun export(id: String, uri: String) {
-        config(id)
-        val root = source(id).canonicalFile
-        val out = requireNotNull(context.contentResolver.openOutputStream(Uri.parse(uri), "wt"))
-        ZipOutputStream(out).use { zip ->
-            root.walkTopDown().onEnter { dir ->
-                dir.canonicalFile.path.startsWith(root.path) && !Files.isSymbolicLink(dir.toPath()) &&
-                    (dir == root || dir.name !in setOf("node_modules", ".git"))
-            }.filter { it.isFile && !Files.isSymbolicLink(it.toPath()) && !it.name.startsWith(".env") }.forEach { file ->
-                require(file.canonicalPath.startsWith(root.path + File.separator)) { "Unsafe export path" }
-                zip.putNextEntry(ZipEntry(file.relativeTo(root).invariantSeparatorsPath))
-                file.inputStream().use { it.copyTo(zip) }
-                zip.closeEntry()
-            }
         }
     }
     fun remove(id: String) {

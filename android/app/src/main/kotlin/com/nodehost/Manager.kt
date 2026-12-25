@@ -2,6 +2,7 @@ package com.nodehost
 
 import android.content.Context
 import android.os.SystemClock
+import com.nodehost.files.*
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -11,7 +12,7 @@ import java.util.concurrent.TimeUnit
 class Manager(private val ctx: Context) {
     val work = Executors.newSingleThreadScheduledExecutor()
     private val readers = Executors.newCachedThreadPool()
-    private val base = File(ctx.filesDir, "nodehost").apply { mkdirs() }
+    private val base = File(ctx.filesDir.canonicalFile, "nodehost").apply { mkdirs() }
     private val store = Store.open(ctx)
     private val db = store.projects()
     private val history = store.executions()
@@ -35,6 +36,19 @@ class Manager(private val ctx: Context) {
     val settings = HostingSettings(ctx)
     val events = EventStream()
     private val bulk = BulkOperations(events)
+    private val fileCommands = FileCommands(ctx, events, runtime)
+    private val fileWorker = Executors.newSingleThreadExecutor()
+    private val watchWorker = Executors.newSingleThreadExecutor()
+    private val fileUses = mutableMapOf<String, Int>()
+    private val fileWrites = mutableMapOf<String, Int>()
+    private val fileRestarts = mutableMapOf<String, Pair<Long, String>>()
+    private data class Watch(
+        var snapshot: Map<String, Pair<Long, Long>>? = null, var pending: Boolean = false,
+        var next: Long = 0, var lastRestart: Long? = null, var suspended: Boolean = false,
+    )
+    private val watches = mutableMapOf<String, Watch>()
+    private val fileRestartReasons = mutableMapOf<String, String>()
+
     private var maintenance = false
     private val runtimeWorker = Executors.newSingleThreadExecutor()
     val logs = LogManager({ id -> File(folder(id), "logs") }, settings, events)
@@ -107,6 +121,7 @@ class Manager(private val ctx: Context) {
     fun commit(inspectionId: String, data: Map<*, *>) = projects.commit(inspectionId, data)
 
     fun update(id: String, data: Map<*, *>) {
+        require(id !in fileWrites) { "FILE_BUSY: Wait for the file operation to finish" }
         require(!busy(id)) { "INVALID_STATE: Stop the server first" }
         projects.update(id, data)
     }
@@ -131,15 +146,17 @@ class Manager(private val ctx: Context) {
                 dependency(row.id, JSONObject(row.configuration)).status
             }.getOrDefault("STALE"))
             put("generation", run?.takeUnless { it.install }?.generation); put("jobState", if (run?.install == true) "INSTALLING" else null)
+            put("launchError", runCatching { LaunchConfig(source(row.id), JSONObject(row.configuration)) }.exceptionOrNull()?.message)
+            put("fileRestartReason", fileRestartReasons[row.id])
+            put("fileWatchSuspended", watches[row.id]?.suspended == true)
             put("error", errors[row.id]); put("uptimeSeconds", if (run != null && !run.install) (SystemClock.elapsedRealtime() - run.started)/1000 else 0)
         }
     }
-    fun export(id: String, uri: String) {
-        require(!busy(id)) { "INVALID_STATE: Stop the project before exporting" }
-        projects.export(id, uri)
-    }
-
     fun remove(id: String) {
+        require(id !in fileUses) { "FILE_BUSY: Wait for project file operations to finish" }
+        fileRestarts.remove(id)
+        fileRestartReasons.remove(id)
+        watches.remove(id)
         require(!busy(id)) { "INVALID_STATE: Stop the server first" }
         config(id)
         tunnels.remove(id)
@@ -176,6 +193,7 @@ class Manager(private val ctx: Context) {
     }
 
     private fun launch(id: String, install: Boolean, retry: Retry? = null): String {
+        require(id !in fileWrites) { "FILE_BUSY: Wait for the source operation to finish" }
         require(!busy(id)) { "BUSY: Project is busy" }
         require(!maintenance) { "BUSY: Runtime maintenance is in progress" }
         val limits = settings.read()
@@ -307,7 +325,11 @@ class Manager(private val ctx: Context) {
 
     fun stop(id: String, restart: Boolean = false) {
         config(id)
-        if (!restart) bulk.skipPending(id)
+        if (!restart) {
+            bulk.skipPending(id)
+            fileRestarts.remove(id)
+            watches.remove(id)
+        }
         retries.remove(id)
         restartBudgets.remove(id)
         val run = runs[id] ?: run {
@@ -365,7 +387,7 @@ class Manager(private val ctx: Context) {
             history.prune(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(settings.read().historyDays.toLong()))
         }
         for ((id, retry) in retries.toMap()) {
-            if (now < retry.due) continue
+            if (now < retry.due || id in fileWrites) continue
             retries.remove(id)
             runCatching { launch(id, false, retry) }.onFailure {
                 transition(id, ServerState.FAILED)
@@ -414,7 +436,142 @@ class Manager(private val ctx: Context) {
                 }
             }
         }
+        tickFileRestarts(now)
         tickBulk(now)
+    }
+
+    fun fileJob(id: String) = fileCommands.jobStatus(id)
+    fun cancelFileJob(id: String) = fileCommands.cancel(id)
+    fun fileError(error: Exception) = fileCommands.code(error)
+
+    fun fileCommand(method: String, id: String, args: Map<*, *>, complete: (Result<Any?>) -> Unit) {
+        val projectConfig = config(id)
+        if (method == "files.settings" || method == "files.watch.start" || method == "files.watch.stop") {
+            val mode = when (method) {
+                "files.watch.start" -> "WATCH_PROJECT"
+                "files.watch.stop" -> "DISABLED"
+                else -> args["restartMode"] as? String
+            }
+            val versions = (args["versionCount"] as? Number)?.toInt()?.coerceIn(5, 100)
+            val trashMiB = (args["trashMiB"] as? Number)?.toInt()?.coerceIn(32, 256)
+            if (versions != null) projectConfig.put("fileVersionCount", versions)
+            if (trashMiB != null) projectConfig.put("fileTrashMiB", trashMiB)
+            if (mode != null) {
+                if (mode !in setOf("DISABLED", "ON_SAVE", "WATCH_PROJECT")) fail("FILE_OPERATION_FAILED", "Invalid restart mode.")
+                projectConfig.put("fileRestartMode", mode)
+                fileRestarts.remove(id)
+                watches.remove(id)
+            }
+            if (mode != null || versions != null || trashMiB != null) db.put(ProjectRow(id, projectConfig.toString()))
+            complete(Result.success(mapOf("restartMode" to projectConfig.optString("fileRestartMode", "DISABLED"),
+                "versionCount" to projectConfig.optInt("fileVersionCount", 100),
+                "trashMiB" to projectConfig.optInt("fileTrashMiB", 256),
+                "watchSuspended" to (watches[id]?.suspended == true), "reason" to fileRestartReasons[id])))
+            return
+        }
+        val writes = fileCommands.sourceMutation(method)
+        if (writes && runs[id]?.install == true) fail("FILE_BUSY", "Wait for dependency installation to finish.")
+        if (fileUses.values.sum() >= 32) fail("FILE_BUSY", "Too many pending file operations.")
+        fileUses[id] = (fileUses[id] ?: 0) + 1
+        if (writes) fileWrites[id] = (fileWrites[id] ?: 0) + 1
+        val files = ProjectFiles(source(id), folder(id), projectConfig.optInt("fileVersionCount", 100).coerceIn(5, 100),
+            projectConfig.optLong("fileTrashMiB", 256).coerceIn(32, 256) * 1024 * 1024)
+        fileWorker.execute {
+            val outcome = runCatching { fileCommands.run(method, id, files, args, projectConfig) }
+            work.execute {
+                releaseFileUse(fileUses, id)
+                if (writes) releaseFileUse(fileWrites, id)
+                val reconciled = runCatching {
+                    if (files.changed.isNotEmpty()) reconcileSourceChange(id, files.changed)
+                    val saved = outcome.isSuccess && method == "files.writeText"
+                    if (saved && args["restartAfterSave"] == true)
+                        scheduleFileRestart(id, "Save and restart", 0)
+                    else if (saved && files.changed.isNotEmpty() && config(id).optString("fileRestartMode") == "ON_SAVE")
+                        scheduleFileRestart(id, "Source saved", 750)
+                }
+                if (reconciled.isFailure && outcome.isSuccess)
+                    events.emit("file.warning", id, payload = mapOf("message" to "Source committed. Refresh dependencies and restart manually if required."))
+                complete(outcome)
+            }
+        }
+    }
+
+    private fun releaseFileUse(counts: MutableMap<String, Int>, id: String) {
+        val left = (counts[id] ?: 1) - 1
+        if (left == 0) counts.remove(id) else counts[id] = left
+    }
+
+    private fun reconcileSourceChange(id: String, paths: Set<String>) {
+        val cfg = config(id)
+        val working = if (cfg.optString("launchMode") == "NPM_SCRIPT") cfg.optString("workingDirectory", ".") else "."
+        val inputs = setOf("package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc").map {
+            if (working == ".") it else "$working/$it"
+        }
+        if (paths.any { changed -> inputs.any { it == changed || it.startsWith("$changed/") } }) {
+            dependencies.invalidate(id)
+            events.emit("dependency.invalidated", id, payload = mapOf("status" to runCatching { dependency(id).status }.getOrDefault("STALE")))
+        }
+    }
+
+    private fun scheduleFileRestart(id: String, reason: String, delay: Long) {
+        if (runs[id]?.let { !it.install && !it.stopping && it.process.isAlive } == true)
+            fileRestarts[id] = (SystemClock.elapsedRealtime() + delay) to reason
+    }
+
+    private fun tickFileRestarts(now: Long) {
+        for ((id, pending) in fileRestarts.toMap()) {
+            if (now < pending.first || id in fileWrites) continue
+            fileRestarts.remove(id)
+            if (runs[id]?.let { !it.install && !it.stopping && it.process.isAlive } != true) continue
+            runCatching {
+                LaunchConfig(source(id), config(id))
+                require(dependency(id).status in setOf("READY", "NOT_REQUIRED")) { "Install dependencies before restarting." }
+                fileRestartReasons[id] = pending.second
+                stop(id, true)
+                events.emit("file.restart", id, payload = mapOf("reason" to pending.second))
+            }.onFailure {
+                fileRestartReasons[id] = it.message ?: "Restart could not be scheduled."
+                events.emit("file.warning", id, payload = mapOf("message" to fileRestartReasons[id]))
+            }
+        }
+        watches.keys.retainAll(runs.keys + retries.keys)
+        for ((id, run) in runs) {
+            if (run.install || run.stopping || states[id] != ServerState.RUNNING || id in fileWrites) continue
+            if (config(id).optString("fileRestartMode") != "WATCH_PROJECT") continue
+            val watch = watches.getOrPut(id) { Watch() }
+            if (watch.pending || watch.suspended || now < watch.next) continue
+            watch.pending = true
+            watch.next = now + 1500
+            fileUses[id] = (fileUses[id] ?: 0) + 1
+            watchWorker.execute {
+                val snapshot = runCatching { SourceWatch.snapshot(source(id), folder(id)) }
+                work.execute watchResult@{
+                    releaseFileUse(fileUses, id)
+                    watch.pending = false
+                    if (watches[id] !== watch) return@watchResult
+                    val next = snapshot.getOrNull()
+                    val previous = watch.snapshot
+                    watch.snapshot = next
+                    if (next == null) {
+                        watch.suspended = true
+                        fileRestartReasons[id] = "Project watching unavailable. Restart manually."
+                        events.emit("file.warning", id, payload = mapOf("message" to fileRestartReasons[id]))
+                    } else if (previous != null && previous != next) {
+                        val changed = (previous.keys + next.keys).filterTo(hashSetOf()) { previous[it] != next[it] }
+                        reconcileSourceChange(id, changed)
+                        events.emit("file.modified", id, payload = mapOf("paths" to changed.take(100), "truncated" to (changed.size > 100)))
+                        if (watch.lastRestart?.let { now - it < 30000 } == true) {
+                            watch.suspended = true
+                            fileRestartReasons[id] = "Project watching paused after repeated changes. Restart manually."
+                            events.emit("file.warning", id, payload = mapOf("message" to fileRestartReasons[id]))
+                        } else {
+                            watch.lastRestart = now
+                            scheduleFileRestart(id, "Watched source changed", 750)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun bulkStatus(id: String) = bulk.status(id)
