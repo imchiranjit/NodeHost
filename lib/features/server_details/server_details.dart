@@ -8,6 +8,7 @@ import '../../platform.dart';
 import '../../remote_access.dart';
 import '../environment/environment_screen.dart';
 import '../logs/logs_screen.dart';
+import '../package_manager/package_manager_screen.dart';
 import '../project_files/file_explorer.dart';
 import '../project_settings/launch_screen.dart';
 import '../project_settings/management_screen.dart';
@@ -222,6 +223,11 @@ class _ServerDetailsState extends State<ServerDetails> {
           const Text(
               'Stop the server and wait for jobs to finish to edit launch, recovery, or boot settings.'),
         const SectionTitle('Dependencies'),
+        routeTile(
+            Icons.inventory_2_outlined,
+            'Package manager',
+            'Browse, install and manage npm packages',
+            () => open(PackageManagerScreen(project: project))),
         Text(readableState(project['dependencyState'])),
         if (installing)
           const LinearProgressIndicator(

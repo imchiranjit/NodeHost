@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../core/ui.dart';
 import '../../platform.dart';
 import '../code_editor/editor_screen.dart';
+import '../package_manager/package_manager_screen.dart';
 import 'file_dialogs.dart';
 import 'file_preview.dart';
 import 'file_recovery.dart';
@@ -516,6 +517,13 @@ class _FileExplorerState extends State<FileExplorer> {
         await export([''], zip: true);
       case 'editor':
         await openEditor();
+      case 'packages':
+        await Navigator.push<void>(
+          context,
+          MaterialPageRoute(
+              builder: (_) => PackageManagerScreen(project: project)),
+        );
+        if (mounted) await load();
       case 'trash':
         if (!mounted) return;
         await Navigator.push(context,
@@ -598,6 +606,8 @@ class _FileExplorerState extends State<FileExplorer> {
                   value: 'editor', child: Text('Open editor and recent files')),
               const PopupMenuItem(
                   value: 'content', child: Text('Search project content')),
+              const PopupMenuItem(
+                  value: 'packages', child: Text('Package manager')),
               const PopupMenuItem(value: 'trash', child: Text('Project trash')),
               if (!{'STOPPED', 'FAILED'}.contains(project['state']))
                 const PopupMenuItem(
