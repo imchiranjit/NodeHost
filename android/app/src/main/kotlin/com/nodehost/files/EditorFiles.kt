@@ -129,26 +129,59 @@ internal class EditorFiles(private val files: ProjectFiles) {
     }
 
     fun format(text: String): String {
-        if (text.length > FilePayload.MAX_EDIT_LIMIT) fail("FILE_TOO_LARGE", "The document exceeds the formatting limit.")
-        val item = parseJson(text)
-        return when (item) {
-            is JSONObject -> item.toString(2)
-            is JSONArray -> item.toString(2)
-            else -> JSONArray().put(item).toString().removePrefix("[").removeSuffix("]")
-        } + "\n"
+        if (FilePayload.encode(text).size > FilePayload.MAX_EDIT_LIMIT)
+            fail("FILE_TOO_LARGE", "The document exceeds the formatting limit.")
+        val source = text.removePrefix("\uFEFF")
+        parseJson(source)
+        val result = StringBuilder()
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        var previous = '\u0000'
+        fun line() {
+            result.append('\n')
+            repeat(depth) { result.append("  ") }
+        }
+        for (char in source) {
+            if (quoted) {
+                result.append(char)
+                if (!escaped && char == '"') quoted = false
+                escaped = !escaped && char == '\\'
+                continue
+            }
+            if (char in " \t\r\n") continue
+            when (char) {
+                '}', ']' -> {
+                    depth--
+                    if (previous != '{' && previous != '[') line()
+                    result.append(char)
+                }
+                else -> {
+                    if (previous == '{' || previous == '[' || previous == ',') line()
+                    result.append(char)
+                    when (char) {
+                        '{', '[' -> depth++
+                        ':' -> result.append(' ')
+                        '"' -> quoted = true
+                    }
+                }
+            }
+            if (result.length > FilePayload.MAX_EDIT_LIMIT) fail("FILE_TOO_LARGE", "Formatted document exceeds 2 MiB.")
+            previous = char
+        }
+        return result.append('\n').toString()
     }
 
-    // Android's JSONTokener is lenient. Check RFC 8259 syntax before using it for formatting/fields.
-    private fun parseJson(text: String): Any {
+    // Android's JSONTokener is lenient; use a strict reader for syntax validation.
+    private fun parseJson(text: String) {
         val source = text.removePrefix("\uFEFF")
-        // Android JsonReader requires an object or array for strict top-level parsing.
+        // Wrap to support primitive roots on Android versions that expect an array or object.
         android.util.JsonReader(("[" + source + "]").reader()).use { wrapped ->
             wrapped.beginArray()
             strictJsonValue(wrapped, 0)
             wrapped.endArray()
             if (wrapped.peek() != android.util.JsonToken.END_DOCUMENT) fail("FILE_OPERATION_FAILED", "Unexpected text after the JSON value.")
         }
-        return org.json.JSONTokener(source).nextValue()
     }
 
     private fun strictJsonValue(reader: android.util.JsonReader, depth: Int) {

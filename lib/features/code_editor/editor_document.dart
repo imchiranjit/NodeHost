@@ -56,6 +56,45 @@ class EditorDocument {
     scroll.makeCenterIfInvisible(editing.selection.extent);
   }
 
+  bool jumpToMatchingBracket() {
+    final caret = editing.selection.extent;
+    final lines = editing.text.split('\n');
+    if (caret.index >= lines.length) return false;
+    final local = lines[caret.index].replaceFirst(RegExp(r'\r$'), '');
+    const pairs = {'(': ')', '[': ']', '{': '}', ')': '(', ']': '[', '}': '{'};
+    final offset = [caret.offset, caret.offset - 1]
+        .where((index) =>
+            index >= 0 &&
+            index < local.length &&
+            pairs.containsKey(local[index]))
+        .firstOrNull;
+    if (offset == null) return false;
+    final symbol = local[offset];
+    final pair = pairs[symbol]!;
+    final direction = '([{'.contains(symbol) ? 1 : -1;
+    var line = caret.index;
+    var column = offset + direction;
+    var depth = 1;
+    var remaining = 200000;
+    while (line >= 0 && line < lines.length && remaining > 0) {
+      final current = lines[line];
+      while (column >= 0 && column < current.length && remaining-- > 0) {
+        final value = current[column];
+        if (value == symbol) depth++;
+        if (value == pair && --depth == 0) {
+          go(line, column);
+          return true;
+        }
+        column += direction;
+      }
+      line += direction;
+      if (line >= 0 && line < lines.length) {
+        column = direction > 0 ? 0 : lines[line].length - 1;
+      }
+    }
+    return false;
+  }
+
   Map<String, dynamic> get session => {
         'path': path,
         'line': editing.selection.extentIndex,

@@ -38,6 +38,7 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
   EditorDocument? active;
   Timer? sessionTimer, diskTimer;
   StreamSubscription<Map<String, dynamic>>? events;
+  final eventCursor = NodeHostEventCursor();
   bool loading = true,
       wrap = false,
       numbers = true,
@@ -130,22 +131,19 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
 
   void onEvent(Map<String, dynamic> event) {
     final type = '${event['type']}';
-    if (event['projectId'] != api.id && type != 'snapshot.required') return;
-    if (type == 'snapshot.required' ||
+    final reconcile = eventCursor.needsSnapshot(event);
+    if (event['projectId'] != api.id && !reconcile) return;
+    if (reconcile ||
         const {'file.modified', 'file.deleted', 'file.moved', 'file.renamed'}
             .contains(type)) {
       final payload = NodeHost.map(event['payload'] ?? {});
       final paths =
           (payload['paths'] as List?)?.whereType<String>().toList() ?? [];
-      checkDisk(
-          paths: paths,
-          all: payload['truncated'] == true || type == 'snapshot.required');
+      checkDisk(paths: paths, all: payload['truncated'] == true || reconcile);
     }
     if (type.startsWith('server.') || type == 'dependency.invalidated')
       refreshProject();
-    if (type == 'file.restart' ||
-        type == 'file.warning' ||
-        type == 'snapshot.required') {
+    if (type == 'file.restart' || type == 'file.warning' || reconcile) {
       unawaited(settings().catchError((Object _) {}));
     }
   }
@@ -851,6 +849,14 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
 
   Future<void> editorAction(String action) async {
     final doc = active;
+    if (action == 'open') {
+      final path = doc?.path ?? '';
+      final end = path.lastIndexOf('/');
+      final chosen = await chooseProjectFile(
+          context, api, end < 0 ? '' : path.substring(0, end));
+      if (chosen != null && mounted) await open(chosen);
+      return;
+    }
     if (action == 'preferences') {
       await preferences();
       return;
@@ -874,6 +880,11 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
                 builder: (_) => RecoveryScreen(
                     api: api, path: doc.path, current: doc.content)));
         await checkDisk();
+      case 'bracket':
+        if (!doc.jumpToMatchingBracket()) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('No matching bracket found near the cursor.')));
+        }
       case 'line':
         final value = await askText(context, 'Go to line',
             label: 'Line number', action: 'Go');
@@ -945,12 +956,15 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
               tooltip: 'Editor actions',
               onSelected: editorAction,
               itemBuilder: (_) => [
+                const PopupMenuItem(value: 'open', child: Text('Open file')),
                 if (doc != null) ...[
                   if (running && doc.editable)
                     const PopupMenuItem(
                         value: 'restart',
                         child: Text('Save and restart server')),
                   const PopupMenuItem(value: 'line', child: Text('Go to line')),
+                  const PopupMenuItem(
+                      value: 'bracket', child: Text('Go to matching bracket')),
                   if (doc.editable)
                     const PopupMenuItem(
                         value: 'replace', child: Text('Find and replace')),
@@ -1017,8 +1031,8 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
               Expanded(
                   child: Center(
                       child: TextButton(
-                          onPressed: recentFiles,
-                          child: const Text('Open a recent file')))),
+                          onPressed: () => editorAction('open'),
+                          child: const Text('Open a file')))),
             if (doc != null) Expanded(child: editor(doc)),
           ],
         ),
@@ -1035,6 +1049,8 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
             save(doc),
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
             find(doc),
+        const SingleActivator(LogicalKeyboardKey.bracketRight, control: true):
+            () => editorAction('bracket'),
       },
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -33,6 +33,19 @@ class TunnelSmoke : Instrumentation() {
             when (args.getString("suite")) {
                 "advanced" -> AdvancedSmoke(this, manager).run()
                 "files" -> FileSmoke(this, manager, fixture("basic", "server.js", 19310)).run()
+                "files-ui-create" -> {
+                    val id = fixture("basic", "server.js", 19311)
+                    task { manager.update(id, mapOf("name" to "NodeHost disposable file UI fixture")) }
+                    report.putString("fixtureProjectId", id)
+                    created.remove(id)
+                }
+                "files-ui-remove" -> {
+                    val id = requireNotNull(args.getString("fixtureId"))
+                    task {
+                        check(manager.list().single { it["id"] == id }["name"] == "NodeHost disposable file UI fixture")
+                        manager.remove(id)
+                    }
+                }
                 else -> runSmoke()
             }
         } catch (error: Throwable) {

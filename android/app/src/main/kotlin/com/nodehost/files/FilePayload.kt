@@ -18,10 +18,14 @@ internal object FilePayload {
     fun digest(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data)
         .joinToString("") { "%02x".format(it) }
 
-    fun bytes(file: File, limit: Int): ByteArray = ProjectPathResolver.read(file).use {
-        val data = prefix(it, limit + 1)
-        if (data.size > limit) fail("FILE_TOO_LARGE", "This file exceeds the ${limit / 1024} KiB limit.")
-        data
+    fun bytes(file: File, limit: Int): ByteArray = ProjectPathResolver.read(file).use { input ->
+        val size = Os.fstat(input.fd).st_size
+        if (size > limit) fail("FILE_TOO_LARGE", "This file exceeds the ${limit / 1024} KiB limit.")
+        val first = prefix(input, size.toInt() + 1)
+        if (first.size <= size) return@use first
+        val rest = prefix(input, limit + 1 - first.size)
+        if (first.size + rest.size > limit) fail("FILE_TOO_LARGE", "This file exceeds the ${limit / 1024} KiB limit.")
+        first + rest
     }
 
     fun prefix(input: InputStream, limit: Int): ByteArray {

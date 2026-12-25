@@ -35,6 +35,7 @@ class _FileExplorerState extends State<FileExplorer> {
   bool ascending = true, grid = false, filtering = false, moving = false;
   int request = 0;
   StreamSubscription<Map<String, dynamic>>? events;
+  final eventCursor = NodeHostEventCursor();
   Timer? delay;
   List<String>? transfer;
 
@@ -51,25 +52,27 @@ class _FileExplorerState extends State<FileExplorer> {
 
   void onEvent(Map<String, dynamic> event) {
     final type = '${event['type']}';
-    if (event['projectId'] != api.id && type != 'snapshot.required') return;
+    final reconcile = eventCursor.needsSnapshot(event);
+    if (event['projectId'] != api.id && !reconcile) return;
     if (type == 'file.operationProgress' && jobId != null) {
       final payload = NodeHost.map(event['payload']);
       if (payload['jobId'] == jobId && mounted)
         setState(() => progress = payload);
-    } else if ({
-      'file.created',
-      'file.modified',
-      'file.deleted',
-      'file.moved',
-      'file.renamed',
-      'snapshot.required'
-    }.contains(type)) {
+    } else if (reconcile ||
+        {
+          'file.created',
+          'file.modified',
+          'file.deleted',
+          'file.moved',
+          'file.renamed',
+          'snapshot.required'
+        }.contains(type)) {
       delay?.cancel();
       delay = Timer(const Duration(milliseconds: 250), () => load());
     }
     if (type.startsWith('server.') ||
         type == 'dependency.invalidated' ||
-        type == 'snapshot.required' ||
+        reconcile ||
         type == 'file.warning') {
       refreshProject();
     }

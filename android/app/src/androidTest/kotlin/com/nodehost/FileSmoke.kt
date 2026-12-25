@@ -111,6 +111,20 @@ internal class FileSmoke(private val instrumentation: Instrumentation, private v
             val search = FileSearch(files)
             val matches = search.scan(mapOf("query" to "word", "extensions" to "txt"), budget, false)["results"] as List<*>
             check(matches.map { (it as Map<*, *>)["line"] } == listOf(2, 3)) { matches.toString() }
+            val benchmark = File(root, "benchmark").apply { mkdir() }
+            repeat(1200) { File(benchmark, "fixture-$it.txt").writeText("small fixture $it\n") }
+            File(benchmark, "large.js").writeText("// synthetic function body\n".repeat(9500))
+            val start = android.os.SystemClock.elapsedRealtime()
+            val page = files.list("benchmark", mapOf("limit" to 100))
+            val listing = android.os.SystemClock.elapsedRealtime() - start
+            check(page["hasMore"] == true && (page["entries"] as List<*>).size == 100)
+            val searchStarted = android.os.SystemClock.elapsedRealtime()
+            val found = search.scan(mapOf("query" to "synthetic function", "extensions" to "js"), FileBudget(), false)
+            val searching = android.os.SystemClock.elapsedRealtime() - searchStarted
+            check(found["truncated"] == true)
+            instrumentation.sendStatus(0, android.os.Bundle().apply {
+                putString("file_timings", "1,201-entry directory first page: ${listing}ms; 250KiB text search with 500-result cap: ${searching}ms")
+            })
         } finally {
             ProjectPathResolver.deleteTree(staging)
         }
@@ -128,6 +142,8 @@ internal class FileSmoke(private val instrumentation: Instrumentation, private v
         check((call("editor.validate", "server.js", mapOf("content" to "throw new Error('must not execute');")) as Map<*, *>)["ok"] == true)
         check((call("editor.validate", "sample.json", mapOf("content" to """{"a":}""")) as Map<*, *>)["ok"] == false)
         check((call("editor.validate", "sample.json", mapOf("content" to """{"a":1}""")) as Map<*, *>)["ok"] == true)
+        val formatted = call("editor.format", "sample.json", mapOf("content" to """{"n":123456789012345678901234567890,"items":[1,2]}""")) as String
+        check("123456789012345678901234567890" in formatted && "\n  " in formatted)
         manager.work.submit { manager.start(project) }.get(15, TimeUnit.SECONDS)
         val first = awaitRunning()
         call("files.settings", "", mapOf("restartMode" to "ON_SAVE"))

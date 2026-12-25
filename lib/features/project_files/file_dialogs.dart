@@ -67,10 +67,20 @@ Future<String?> chooseDirectory(
       builder: (_) => _DirectoryDialog(api: api, initial: initial),
     );
 
+Future<String?> chooseProjectFile(
+        BuildContext context, ProjectFilesApi api, String initial) =>
+    showDialog<String>(
+      context: context,
+      builder: (_) =>
+          _DirectoryDialog(api: api, initial: initial, chooseFile: true),
+    );
+
 class _DirectoryDialog extends StatefulWidget {
-  const _DirectoryDialog({required this.api, required this.initial});
+  const _DirectoryDialog(
+      {required this.api, required this.initial, this.chooseFile = false});
   final ProjectFilesApi api;
   final String initial;
+  final bool chooseFile;
 
   @override
   State<_DirectoryDialog> createState() => _DirectoryDialogState();
@@ -92,7 +102,8 @@ class _DirectoryDialogState extends State<_DirectoryDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Choose a destination'),
+        title: Text(
+            widget.chooseFile ? 'Open project file' : 'Choose a destination'),
         content: SizedBox(
           width: 420,
           height: 320,
@@ -122,7 +133,9 @@ class _DirectoryDialogState extends State<_DirectoryDialog> {
                     final directories = (data['entries'] as List)
                         .map((row) =>
                             FileEntry(Map<String, dynamic>.from(row as Map)))
-                        .where((entry) => entry.directory)
+                        .where((entry) =>
+                            entry.directory ||
+                            widget.chooseFile && entry.type == 'file')
                         .toList();
                     final more = data['hasMore'] == true;
                     return ListView.builder(
@@ -141,10 +154,15 @@ class _DirectoryDialogState extends State<_DirectoryDialog> {
                               onPressed: () => open(path, offset + 100),
                               child: const Text('Next page'));
                         }
+                        final entry = directories[item];
                         return ListTile(
-                          leading: const Icon(Icons.folder_outlined),
-                          title: Text(directories[item].name),
-                          onTap: () => open(directories[item].path),
+                          leading: Icon(entry.directory
+                              ? Icons.folder_outlined
+                              : Icons.description_outlined),
+                          title: Text(entry.name),
+                          onTap: () => entry.directory
+                              ? open(entry.path)
+                              : Navigator.pop(context, entry.path),
                         );
                       },
                     );
@@ -158,9 +176,10 @@ class _DirectoryDialogState extends State<_DirectoryDialog> {
           TextButton(
               onPressed: () => Navigator.pop(context),
               child: const Text('Cancel')),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, path),
-              child: const Text('Use this folder')),
+          if (!widget.chooseFile)
+            FilledButton(
+                onPressed: () => Navigator.pop(context, path),
+                child: const Text('Use this folder')),
         ],
       );
 }
