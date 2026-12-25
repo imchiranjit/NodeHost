@@ -321,8 +321,13 @@ class AdvancedSmoke(private val instrument: Instrumentation, private val manager
             val dir = File(context.filesDir, "nodehost/projects/$id/logs")
             await("log rotation") { File(dir, "entries.1.jsonl").isFile }
             await("logging fixture ready") { state(id) == "RUNNING" }
-            check(task { manager.readLogs(id, stream = "stdout") }.contains("[stdout]"))
-            check(task { manager.readLogs(id, stream = "stderr") }.contains("[stderr]"))
+            await("stdout and stderr markers retained after the burst") {
+                check(request(19335, "/log-marker").first == 200)
+                task {
+                    "stdout marker after burst" in manager.readLogs(id, stream = "stdout") &&
+                        "stderr marker after burst" in manager.readLogs(id, stream = "stderr")
+                }
+            }
             check(dir.listFiles().orEmpty().all { it.length() <= 65536 })
             task { manager.stop(id) }
             await("logging fixture stopped") { state(id) == "STOPPED" }

@@ -19,6 +19,10 @@ const server = http.createServer((request, response) => {
     case '/fail-health':
       healthy = false;
       return response.end('OK');
+    case '/log-marker':
+      console.log('stdout marker after burst');
+      console.error('stderr marker after burst');
+      return response.end('OK');
     case '/restore-health':
       healthy = true;
       return response.end('OK');
