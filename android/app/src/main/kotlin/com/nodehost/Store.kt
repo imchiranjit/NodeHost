@@ -14,10 +14,13 @@ data class ProjectRow(@PrimaryKey val id: String, val configuration: String)
     @Upsert fun put(row: ProjectRow)
     @Query("DELETE FROM projects WHERE id = :id") fun remove(id: String)
 }
-@Database(entities = [ProjectRow::class, TunnelRow::class], version = 2, exportSchema = false)
+@Database(entities = [ProjectRow::class, TunnelRow::class, ServerRunRow::class, ServerIntentRow::class, EnvironmentProfileRow::class, EnvironmentVariableRow::class, DependencyRow::class], version = 6, exportSchema = false)
 abstract class Store : RoomDatabase() {
     abstract fun projects(): ProjectDao
     abstract fun tunnels(): TunnelDao
+    abstract fun executions(): ExecutionDao
+    abstract fun environment(): EnvironmentDao
+    abstract fun dependencies(): DependencyDao
 
     companion object {
         private val addTunnels = object : Migration(1, 2) {
@@ -37,15 +40,52 @@ abstract class Store : RoomDatabase() {
             }
         }
 
-        fun open(context: Context) = Room.databaseBuilder(context, Store::class.java, "nodehost.db").addMigrations(addTunnels).build()
+        val advancedManagement = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) = createExecutionTables(db)
+        }
+
+        val encryptedEnvironments = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) = EnvironmentManager.migrate(db)
+        }
+
+        val dependencyStates = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) = DependencyManager.migrate(db)
+        }
+
+        val diagnosticPid = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE server_runs ADD COLUMN launcherPid INTEGER")
+                db.execSQL("ALTER TABLE server_runs ADD COLUMN launcherStartTicks INTEGER")
+            }
+        }
+
+        private fun createExecutionTables(db: SupportSQLiteDatabase) {
+            db.execSQL("""
+                CREATE TABLE server_runs (
+                    id TEXT NOT NULL PRIMARY KEY, projectId TEXT NOT NULL, generation INTEGER NOT NULL,
+                    startedAt INTEGER NOT NULL, endedAt INTEGER, uptimeMs INTEGER, port INTEGER NOT NULL,
+                    exitCode INTEGER, reason TEXT, restartCount INTEGER NOT NULL, health TEXT, status TEXT NOT NULL,
+                    FOREIGN KEY(projectId) REFERENCES projects(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+            """.trimIndent())
+            db.execSQL("CREATE INDEX index_server_runs_projectId_startedAt ON server_runs(projectId, startedAt)")
+            db.execSQL("""
+                CREATE TABLE server_intent (
+                    projectId TEXT NOT NULL PRIMARY KEY, shouldRun INTEGER NOT NULL,
+                    FOREIGN KEY(projectId) REFERENCES projects(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+            """.trimIndent())
+        }
+
+        fun open(context: Context) = Room.databaseBuilder(context, Store::class.java, "nodehost.db").addMigrations(addTunnels, advancedManagement, encryptedEnvironments, dependencyStates, diagnosticPid).build()
     }
 }
 
-fun JSONObject.toMap(): Map<String, Any?> = keys().asSequence().associateWith { key ->
-    when (val value = get(key)) {
+fun JSONObject.toMap(): Map<String, Any?> = keys().asSequence().associateWith { jsonValue(get(it)) }
+
+private fun jsonValue(value: Any): Any? = when (value) {
         JSONObject.NULL -> null
         is JSONObject -> value.toMap()
-        is org.json.JSONArray -> (0 until value.length()).map { value.get(it) }
+        is org.json.JSONArray -> (0 until value.length()).map { jsonValue(value.get(it)) }
         else -> value
-    }
 }

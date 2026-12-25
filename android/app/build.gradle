@@ -37,3 +37,49 @@ dependencies {
     implementation "org.apache.commons:commons-compress:1.27.1"
 }
 flutter { source "../.." }
+
+// Generate the manifest from the same inputs AAPT packages, preserving __generated__.
+abstract class GenerateRuntimeManifest extends DefaultTask {
+    @InputFiles @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getAssetInputs()
+
+    @InputFiles @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getNativeInputs()
+
+    @Internal
+    abstract DirectoryProperty getAssetRoot()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @TaskAction
+    void generate() {
+        def digest = { File input ->
+            def sha = java.security.MessageDigest.getInstance("SHA-256")
+            input.withInputStream { stream ->
+                byte[] buffer = new byte[65536]
+                int count
+                while ((count = stream.read(buffer)) != -1) sha.update(buffer, 0, count)
+            }
+            sha.digest().encodeHex().toString()
+        }
+        def rows = [:]
+        assetInputs.each { file ->
+            rows["asset/" + assetRoot.get().asFile.toPath().relativize(file.toPath()).toString()] = digest(file)
+        }
+        nativeInputs.each { file -> rows["native/" + file.name] = digest(file) }
+        def output = outputDirectory.file("nodehost-runtime.json").get().asFile
+        output.parentFile.mkdirs()
+        output.text = groovy.json.JsonOutput.toJson([format: 1, files: new TreeMap(rows)])
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def manifest = tasks.register("generate${variant.name.capitalize()}RuntimeManifest", GenerateRuntimeManifest) {
+        assetRoot.set(layout.projectDirectory.dir("src/main/assets"))
+        assetInputs.from(fileTree("src/main/assets/runtime") { exclude "**/.*", "**/CVS/**", "**/*~" })
+        nativeInputs.from(fileTree("src/main/jniLibs/arm64-v8a") { include "*.so" })
+        outputDirectory.set(layout.buildDirectory.dir("generated/nodehostRuntime/${variant.name}"))
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(manifest, { it.outputDirectory })
+}

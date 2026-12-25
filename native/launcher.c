@@ -33,6 +33,10 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != parent || stopping) return 70;
+    if (controlled && getenv("NODEHOST_REPORT_LAUNCHER_PID") != NULL) {
+        fprintf(stderr, "NODEHOST_LAUNCHER_PID=%ld\n", (long)getpid());
+        unsetenv("NODEHOST_REPORT_LAUNCHER_PID");
+    }
     pid_t child = fork();
     if (child < 0) { perror("fork"); return 71; }
     if (child == 0) {

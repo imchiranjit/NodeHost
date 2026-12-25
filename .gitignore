@@ -3,6 +3,7 @@
 build/
 nodehost-runtime
 android/.gradle/
+android/.kotlin/
 android/local.properties
 android/key.properties
 *.jks
