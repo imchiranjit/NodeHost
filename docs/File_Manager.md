@@ -1,0 +1,13 @@
+# File manager
+
+Open a project and select **Files**. Use the breadcrumbs or parent button to step through the project. The search icon filters names in the current directory. The overflow menu contains content search, recent editor files, import, source export, trash, sorting, grid, hidden files and the read-only dependency tree toggle.
+
+Select an entry from its context menu, then tap other rows to build a selection. Copy and move selected items by choosing a destination folder. For a single item, **Copy** and **Cut** prepare **Paste here**. Use **Duplicate** to keep a second copy in the same folder. The context menu can copy the relative path, show properties, preview, export or share. If a destination exists, choose Replace, Keep both, Skip, or Stop at conflict. Cancel closes the operation before it starts.
+
+Android Documents supports single and multiple documents, ZIP contents and provider-backed folder selection. ZIPs reject malformed paths, links, duplicate entries, overlapping file/directory names, CRC failures and archives over 250 MiB compressed or expanded, or more than 30,000 entries. ZIP import applies conflicts to top-level imported entries. Replacing a destination folder replaces the whole folder and keeps its previous contents in project trash when space allows. Importing files leaves scripts unexecuted.
+
+Export an individual file to Android Documents or share it with a read-only content URI. Export selections, folders and the project root as ZIP. ZIPs omit `.env`, `.env.*`, dependencies, version control internals and NodeHost metadata by default. ZIP options can include plaintext environment source and installed dependency source, or add a small basic launch configuration. The configuration export uses an allowlist and excludes arguments, environment profiles, credentials and tunnel settings.
+
+Ordinary deletion moves the entry to **Project trash**. Restore to the recorded path with a conflict policy. Recreate a missing parent folder first. Large selections can exceed trash capacity. Permanent recovery deletion requires confirmation. At the next bounded retention operation, old copies age out according to project preferences. File changes can invalidate dependency status or the launch entry. Use project details to install dependencies manually or update launch configuration.
+
+Directory listings return 100 entries per page by default. Use the filename filter in a directory with more than 50,000 matches. Operations apply per item; cancellation or a later conflict preserves prior completed items. SAF providers can stop responding or revoke their grant. Select the document again after Activity recreation or grant expiry.

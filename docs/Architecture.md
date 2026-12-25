@@ -1,5 +1,7 @@
 # NodeHost — Android Node.js Hosting Platform
 
+The v0.4.0 extensions are documented in [File manager and editor architecture](V0.4.0_Architecture.md).
+
 **Original engineering specification and historical design targets**
 
 ## 1. Purpose and scope

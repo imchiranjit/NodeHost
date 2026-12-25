@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Added project browsing, file operations, Android Documents import and export, sharing, previews and trash.
+- Added a Flutter source editor with syntax colors, tabs, revision-aware saves, draft recovery, history, search and replacement, and JSON and JavaScript syntax checks.
+- Added dependency invalidation and optional debounced server restarts on save or watched source changes.
+- Retained Room schema 6 and the existing ARM64 Node.js, npm, launcher and cloudflared bytes.
+
 ## 0.3.0
 
 - Added seven native server states, process generations, configurable graceful shutdown, port ownership and execution history.

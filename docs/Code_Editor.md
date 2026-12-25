@@ -1,0 +1,15 @@
+# Code editor
+
+Tap a UTF-8 source file to open it. Use **Open editor and recent files** to return to a document. The editor supports up to eight tabs, persistent caret/scroll positions, dark and light syntax colors, line numbers, touch selection and clipboard, undo and redo, indentation, automatic bracket and quote insertion, and a matching-bracket navigation command. The layout follows the Android keyboard. The horizontal coding key row is shown when the keyboard is open.
+
+The Flutter editor uses Re-Editor 0.10.0 and Re-Highlight 0.0.3. The locked dependencies resolved, compiled and passed widget tests on Flutter 3.50.4 / Dart 3.14.4. [Re-Editor releases](https://pub.dev/packages/re_editor/versions)
+
+Supported syntax includes JavaScript, CommonJS, ESM, JSX, TypeScript, TSX, JSON, HTML, CSS, SCSS, Markdown, XML, YAML, TOML, INI, dotenv, shell and SQL. JSX and TSX use JavaScript and TypeScript grammar support. TOML uses INI-style coloring. Unknown extensions use plain text with a shell or Node shebang fallback. The editor defaults to 512 KiB per file and can be configured up to 2 MiB. It preserves a UTF-8 BOM and uniform LF or CRLF endings. Mixed endings normalize to the first line break style. Invalid UTF-8, UTF-16 and binary files open through preview. Large or binary files can be inspected through bounded previews. Images have encoded-size and pixel limits. Markdown shows source text. Audio and video show file metadata through the preview.
+
+**Find** supports literal text, case and whole-word matching, next and previous results, and single/all replacement. Project search covers bounded text files and can filter extensions. Project replacement first shows a file/count preview and verifies each disk revision before committing. Open a result at its line and column. Search accepts literal patterns. A project search reads at most 512 KiB per candidate, skips plaintext dotenv files, and caps a query at 500 matches or about eight seconds. A replacement preview covers up to 100 files and detects disk changes before each commit.
+
+**Validate document** runs a strict JSON syntax check or the bundled Node executable with `--check` on a private copy of the current text. It never runs the JavaScript body. JSON formatting preserves structured JSON and uses two spaces. Syntax checks report messages from their parsers. JavaScript validation follows the extension and nearest accessible package type. TypeScript and JSX get syntax colors only.
+
+Use **Save and restart** on a running project, or choose the restart mode in preferences. An active Quick Tunnel closes with its server and a future connector may obtain a different temporary address. Package manifest saves show a dependency warning. Editing a plaintext `.env` file is separate from updating Android Keystore-backed environment profiles.
+
+Save checks the loaded revision. If the source changes, review the differences, reload it, save a copy, or explicitly overwrite. A deleted or moved path stays invalid in an existing tab and can be saved as a new file after review. History keeps eligible previous saves and replacements, with an adjustable count and fixed storage ceiling.
