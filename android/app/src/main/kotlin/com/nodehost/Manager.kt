@@ -5,7 +5,6 @@ import android.os.SystemClock
 import org.json.JSONObject
 import java.io.File
 import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -26,7 +25,9 @@ class Manager(private val ctx: Context) {
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime.toString()
     }
     private val runs = mutableMapOf<String, Run>()
-    private val statuses = mutableMapOf<String, String>()
+    private val states = ServerStateMachine()
+    private val registry = ProcessRegistry()
+    private var generation = System.currentTimeMillis() * 1000
     private val errors = mutableMapOf<String, String>()
     private val logsLock = Any()
     val tunnels = TunnelManager(
@@ -36,8 +37,8 @@ class Manager(private val ctx: Context) {
         ::tunnelReadyPort,
     )
     private data class Run(val process: Process, val port: Int, val started: Long,
-                           val install: Boolean, var stopping: Boolean = false, var restart: Boolean = false,
-                           var deadline: Long = 0, var failure: String? = null,
+                           val install: Boolean, val generation: Long, var stopping: Boolean = false, var restart: Boolean = false,
+                           var failure: String? = null,
                            var waitingForTunnel: Boolean = false)
     init {
         work.scheduleWithFixedDelay({ runCatching { tick() } }, 200, 350, TimeUnit.MILLISECONDS)
@@ -100,7 +101,8 @@ class Manager(private val ctx: Context) {
     fun list(): List<Map<String, Any?>> = db.all().map { row ->
         val run = runs[row.id]
         JSONObject(row.configuration).toMap().toMutableMap().apply {
-            put("id", row.id); put("state", statuses[row.id] ?: "STOPPED")
+            put("id", row.id); put("state", states[row.id].name)
+            put("generation", run?.takeUnless { it.install }?.generation); put("jobState", if (run?.install == true) "INSTALLING" else null)
             put("error", errors[row.id]); put("uptimeSeconds", if (run != null && !run.install) (SystemClock.elapsedRealtime() - run.started)/1000 else 0)
         }
     }
@@ -125,7 +127,7 @@ class Manager(private val ctx: Context) {
         require(!busy(id)) { "Stop the server first" }
         config(id)
         tunnels.remove(id)
-        db.remove(id); folder(id).deleteRecursively(); statuses.remove(id); errors.remove(id)
+        db.remove(id); folder(id).deleteRecursively(); states.remove(id); errors.remove(id)
     }
     private fun log(id: String, line: String) = synchronized(logsLock) {
         val project = folder(id)
@@ -153,16 +155,13 @@ class Manager(private val ctx: Context) {
             ctx.assets.open(path).use { input -> target.outputStream().use { input.copyTo(it) } }
         } else { target.mkdirs(); children.forEach { copyAssets("$path/$it", File(target, it)) } }
     }
-    private fun portFree(port: Int): Boolean = runCatching {
-        ServerSocket().use { it.bind(InetSocketAddress("0.0.0.0", port)) }; true
-    }.getOrDefault(false)
     private fun ready(port: Int): Boolean = runCatching {
         Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }; true
     }.getOrDefault(false)
     private fun tunnelReadyPort(id: String): Int? {
         val run = runs[id] ?: return null
         return run.port.takeIf {
-            !run.install && !run.stopping && run.process.isAlive && statuses[id] == "RUNNING" && ready(it)
+            !run.install && !run.stopping && run.process.isAlive && states[id] == ServerState.RUNNING && ready(it)
         }
     }
 
@@ -173,7 +172,7 @@ class Manager(private val ctx: Context) {
         val cfg = config(id)
         val port = cfg.getInt("port")
         val root = source(id)
-        val args = mutableListOf(launcher.absolutePath, runtime.absolutePath)
+        val args = mutableListOf(launcher.absolutePath, "--controlled", "5000", runtime.absolutePath)
         if (install) {
             val npmRoot = npm.parentFile!!.parentFile!!
             val complete = File(npmRoot, ".complete")
@@ -192,7 +191,6 @@ class Manager(private val ctx: Context) {
             )
         } else {
             require(cfg.optString("dependencyState") == "READY") { "Install dependencies first" }
-            require(runs.values.none { !it.install && it.port == port } && portFree(port)) { "PORT_IN_USE: $port" }
             args += Importer.entry(root, cfg.getString("entryPath")).absolutePath
         }
         val tmp = File(folder(id), "tmp").apply { mkdirs() }
@@ -205,9 +203,15 @@ class Manager(private val ctx: Context) {
         if (install) { env.remove("NODE_ENV"); env["npm_config_include"] = "dev" }
         else cfg.getJSONObject("environment").keys().forEach { k -> env[k] = cfg.getJSONObject("environment").getString(k) }
         log(id, if (install) "[manager] Installing dependencies (scripts disabled)" else "[manager] Starting on port $port")
-        val process = pb.start()
-        val run = Run(process, port, SystemClock.elapsedRealtime(), install)
-        runs[id] = run; statuses[id] = if (install) "INSTALLING" else "STARTING"; errors.remove(id)
+        if (!install) registry.reserve(id, port)
+        val process = try { pb.start() } catch (e: Exception) {
+            if (!install) registry.release(id, port)
+            throw e
+        }
+        val run = Run(process, port, SystemClock.elapsedRealtime(), install, ++generation)
+        runs[id] = run
+        if (!install) states.transition(id, ServerState.STARTING)
+        errors.remove(id)
         val secrets = cfg.getJSONObject("environment").toMap().values.filterIsInstance<String>().filter { it.isNotEmpty() }
         listOf("stdout" to process.inputStream, "stderr" to process.errorStream).forEach { (tag, stream) ->
             readers.execute {
@@ -229,20 +233,23 @@ class Manager(private val ctx: Context) {
             }
         }
     }
-    fun start(id: String) = launch(id, false)
+    fun start(id: String) {
+        if (runs[id]?.let { !it.install && !it.stopping } == true) return
+        launch(id, false)
+    }
     fun install(id: String) {
         require(!busy(id)) { "Project is busy" }
         val cfg = config(id); cfg.put("dependencyState", "NEEDS_INSTALL"); db.put(ProjectRow(id,cfg.toString()))
         launch(id,true)
     }
     fun stop(id: String, restart: Boolean = false) {
-        val run = runs[id] ?: run { if (restart) start(id); return }
+        val run = runs[id] ?: run { if (restart) start(id) else { states.transition(id, ServerState.STOPPED); errors.remove(id) }; return }
         require(!restart || !run.install) { "Cannot restart an installation" }
         run.restart = restart
         tunnels.stop(id)
         if (!run.stopping) {
             run.stopping = true
-            statuses[id] = "STOPPING"
+            if (!run.install) states.transition(id, ServerState.STOPPING)
             run.waitingForTunnel = tunnels.active(id)
             if (!run.waitingForTunnel) stopProcess(run)
         }
@@ -250,8 +257,7 @@ class Manager(private val ctx: Context) {
 
     private fun stopProcess(run: Run) {
         run.waitingForTunnel = false
-        run.deadline = SystemClock.elapsedRealtime() + 8000
-        run.process.destroy()
+        run.process.outputStream.close()
     }
 
     fun stopAll() {
@@ -269,22 +275,23 @@ class Manager(private val ctx: Context) {
                 }
                 val code = run.process.exitValue()
                 runs.remove(id)
+                if (!run.install) registry.release(id, run.port)
                 if (run.install) {
                     val cfg = config(id)
                     cfg.put("dependencyState", if (code == 0 && !run.stopping) "READY" else "NEEDS_INSTALL")
                     db.put(ProjectRow(id, cfg.toString()))
                 }
                 val success = run.failure == null && (run.stopping || (run.install && code == 0))
-                statuses[id] = if (success) "STOPPED" else "FAILED"
+                if (!run.install) states.transition(id, if (success) ServerState.STOPPED else ServerState.FAILED)
                 if (!success) errors[id] = run.failure ?: "Process exited with code $code"
                 log(id, "[manager] Process exited ($code)")
-                if (run.restart && run.failure == null) runCatching { start(id) }.onFailure { statuses[id] = "FAILED"; errors[id] = it.message ?: "Restart failed" }
+                if (run.restart && run.failure == null) runCatching { start(id) }.onFailure { states.transition(id, ServerState.FAILED); errors[id] = it.message ?: "Restart failed" }
             } else if (run.stopping) {
                 if (run.waitingForTunnel) {
                     if (!tunnels.active(id)) stopProcess(run)
-                } else if (SystemClock.elapsedRealtime() > run.deadline) run.process.destroyForcibly()
-            } else if (!run.install && statuses[id] == "STARTING") {
-                if (ready(run.port)) statuses[id] = "RUNNING"
+                }
+            } else if (!run.install && states[id] == ServerState.STARTING) {
+                if (ready(run.port)) states.transition(id, ServerState.RUNNING)
                 else if (SystemClock.elapsedRealtime() - run.started > 20000) {
                     run.failure = "START_TIMEOUT: configured port did not respond"; stop(id)
                 }
