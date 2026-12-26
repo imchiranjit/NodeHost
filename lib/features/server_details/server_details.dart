@@ -8,6 +8,7 @@ import '../../platform.dart';
 import '../../remote_access.dart';
 import '../environment/environment_screen.dart';
 import '../logs/logs_screen.dart';
+import '../monitoring/monitoring_screen.dart';
 import '../package_manager/package_manager_screen.dart';
 import '../project_files/file_explorer.dart';
 import '../project_settings/launch_screen.dart';
@@ -187,6 +188,11 @@ class _ServerDetailsState extends State<ServerDetails> {
           icon: const Icon(Icons.folder_open),
           label: const Text('Files'),
           onPressed: () => open(FileExplorer(project: project)),
+        ),
+        FilledButton.tonalIcon(
+          icon: const Icon(Icons.monitor_heart_outlined),
+          label: const Text('Monitor'),
+          onPressed: () => open(MonitoringScreen(project: project)),
         ),
         if (project['launchError'] case final String issue) ErrorNotice(issue),
         const SectionTitle('Configuration'),

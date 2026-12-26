@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/ui.dart';
 import '../../platform.dart';
+import '../monitoring/monitoring_screen.dart';
 import '../project_settings/launch_screen.dart';
 import '../server_details/server_details.dart';
 import '../settings/settings_screen.dart';
@@ -217,6 +218,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       appBar: AppBar(
         title: Text(selecting ? '${selected.length} selected' : 'NodeHost'),
         actions: [
+          if (!selecting)
+            IconButton(
+              tooltip: 'Monitoring',
+              icon: const Icon(Icons.monitor_heart_outlined),
+              onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const MonitoringScreen())),
+            ),
           IconButton(
             tooltip: selecting ? 'Exit selection' : 'Select projects',
             icon: Icon(selecting ? Icons.close : Icons.checklist),
