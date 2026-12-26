@@ -28,7 +28,7 @@ android {
         ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
     }
     packaging {
-        jniLibs { useLegacyPackaging = true; keepDebugSymbols += ["**/libnode_exec.so", "**/libnh_launch.so", "**/libcloudflared_exec.so", "**/libnh_pty.so", "**/libnh_npm.so"] }
+        jniLibs { useLegacyPackaging = true; keepDebugSymbols += ["**/libnode_exec.so", "**/libnh_launch.so", "**/libcloudflared_exec.so", "**/libnh_pty.so", "**/libnh_npm.so", "**/libgit_exec.so", "**/libgit_remote_https.so"] }
     }
 }
 dependencies {
@@ -109,12 +109,22 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     variant.sources.jniLibs.addGeneratedSourceDirectory(terminalNative, { it.outputDirectory })
     def manifest = tasks.register("generate${variant.name.capitalize()}RuntimeManifest", GenerateRuntimeManifest) {
         assetRoot.set(layout.projectDirectory.dir("src/main/assets"))
-        assetInputs.from(fileTree("src/main/assets/runtime") { exclude "**/.*", "**/CVS/**", "**/*~" })
-        nativeInputs.from(fileTree("src/main/jniLibs/arm64-v8a") { include "*.so" })
+        assetInputs.from(fileTree("src/main/assets/runtime") { exclude "**/.*", "**/CVS/**", "**/*~", "git/**" })
+        nativeInputs.from(fileTree("src/main/jniLibs/arm64-v8a") { include "*.so"; exclude "libgit_*.so" })
         manifestName.set("nodehost-runtime.json")
         outputDirectory.set(layout.buildDirectory.dir("generated/nodehostRuntime/${variant.name}"))
     }
     variant.sources.assets.addGeneratedSourceDirectory(manifest, { it.outputDirectory })
+    // An independent manifest keeps the existing npm extraction identity stable.
+    def gitManifest = tasks.register("generate${variant.name.capitalize()}GitManifest", GenerateRuntimeManifest) {
+        assetRoot.set(layout.projectDirectory.dir("src/main/assets"))
+        assetInputs.from(fileTree("src/main/assets/runtime/git"))
+        nativeInputs.from(fileTree("src/main/jniLibs/arm64-v8a") { include "libgit_*.so" })
+        manifestName.set("nodehost-git.json")
+        outputDirectory.set(layout.buildDirectory.dir("generated/nodehostGit/${variant.name}"))
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(gitManifest, { it.outputDirectory })
+
     def terminalManifest = tasks.register("generate${variant.name.capitalize()}TerminalManifest", GenerateRuntimeManifest) {
         dependsOn(terminalNative)
         nativeInputs.from(fileTree(layout.buildDirectory.dir("generated/terminalNative/arm64-v8a")) { include "*.so" })

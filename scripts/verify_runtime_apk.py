@@ -17,6 +17,14 @@ with ZipFile(sys.argv[1]) as apk:
         assert set(terminal["files"]) == {"native/libnh_pty.so", "native/libnh_npm.so"}
         assert not (expected_files.keys() & terminal["files"].keys())
         expected_files = {**expected_files, **terminal["files"]}
+    if "assets/nodehost-git.json" in apk.namelist():
+        git = json.loads(apk.read("assets/nodehost-git.json"))
+        assert git["format"] == 1
+        if git["files"]:
+            assert {"native/libgit_exec.so", "native/libgit_remote_https.so",
+                    "asset/runtime/git/versions.txt"} <= git["files"].keys()
+            assert not (expected_files.keys() & git["files"].keys())
+            expected_files = {**expected_files, **git["files"]}
     manifest_paths = {}
     for relative, expected in expected_files.items():
         category, path = relative.split("/", 1)
