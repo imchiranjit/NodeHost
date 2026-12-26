@@ -2,6 +2,7 @@ package com.nodehost
 
 import android.content.Context
 import com.nodehost.packages.*
+import com.nodehost.monitoring.*
 import android.os.SystemClock
 import com.nodehost.files.*
 import org.json.JSONObject
@@ -54,7 +55,10 @@ class Manager(private val ctx: Context) {
     private var maintenance = false
     private val runtimeWorker = Executors.newSingleThreadExecutor()
     val logs = LogManager({ id -> File(folder(id), "logs") }, settings, events)
-    private val packages = PackageManager(ctx, base, runtimeManager, store, events, logs, dependencies, registryConfiguration) { work.execute(it) }
+    internal val monitoring = MonitoringManager(ctx, base, store, events, ::resourceAction)
+    private val resourceRestarts = mutableMapOf<String, ArrayDeque<Long>>()
+    private val packages = PackageManager(ctx, base, runtimeManager, store, events, logs, dependencies, registryConfiguration,
+        monitoring::invalidateStorage) { work.execute(it) }
     private var nextPrune = 0L
     val tunnels = TunnelManager(
         TunnelRepository(store.tunnels()), TunnelRuntime(ctx, launcher), work, readers,
@@ -62,13 +66,14 @@ class Manager(private val ctx: Context) {
         { id -> config(id).getInt("port") },
         ::tunnelReadyPort, { settings.read().tunnels }, events,
     )
-    private data class Run(val process: Process, val port: Int, val started: Long,
+    private data class Run(val observed: MonitoredProcess, val process: Process, val port: Int, val started: Long,
                            val generation: Long, val runId: String, val restartCount: Int,
                            val health: HealthConfig, val startupTimeout: Long, val policy: RestartPolicy, val restoreOnCrash: Boolean,
                            var restoreTunnel: Boolean,
                            var pendingProbe: Boolean = false, var nextProbe: Long = 0,
                            var successCount: Int = 0, var failureCount: Int = 0,
                            var lastSuccess: Long? = null, var probeResult: HealthMonitor.Result? = null,
+                           var healthObservedAt: Long? = null, var resourceReason: String? = null,
                            var healthySince: Long? = null, var stopping: Boolean = false, var restart: Boolean = false,
                            var failure: String? = null,
                            var waitingForTunnel: Boolean = false, var exitedAt: Long? = null)
@@ -82,6 +87,10 @@ class Manager(private val ctx: Context) {
                     packages.reconcile()
                 }
                 runCatching { store.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+                val telemetry = File(base, "monitor-telemetry")
+                if (telemetry.canonicalFile == telemetry.absoluteFile && telemetry.isDirectory)
+                    telemetry.listFiles().orEmpty().filter { it.name.matches(Regex("[0-9]+\\.json(?:\\.active|\\.sample)?")) }
+                        .forEach { it.delete() }
                 val ids = db.all().mapTo(hashSetOf()) { it.id }
                 val orphanCount = projects.orphanCount(ids)
                 if (orphanCount > 0) events.emit("runtime.warning", payload = mapOf("orphanProjectDirectories" to orphanCount))
@@ -122,7 +131,7 @@ class Manager(private val ctx: Context) {
 
     fun inspect(uri: String) = projects.inspect(uri)
     fun discard(id: String) = projects.discard(id)
-    fun commit(inspectionId: String, data: Map<*, *>) = projects.commit(inspectionId, data)
+    fun commit(inspectionId: String, data: Map<*, *>) = projects.commit(inspectionId, data).also { monitoring.invalidateStorage() }
 
     fun update(id: String, data: Map<*, *>) {
         require(id !in fileWrites && !packages.uses(id)) { "FILE_BUSY: Wait for the project operation to finish" }
@@ -165,6 +174,8 @@ class Manager(private val ctx: Context) {
         config(id)
         tunnels.remove(id)
         projects.remove(id)
+        resourceRestarts.remove(id)
+        monitoring.removeProject(id)
         states.remove(id)
         errors.remove(id)
         restartBudgets.remove(id)
@@ -179,6 +190,7 @@ class Manager(private val ctx: Context) {
     }
 
     fun clearLogs(id: String) {
+        monitoring.invalidateStorage()
         config(id)
         logs.clear(id)
     }
@@ -227,6 +239,23 @@ class Manager(private val ctx: Context) {
             bin.absolutePath + ":/system/bin"
         } else "/system/bin"
         val variables = environment.load(id)
+        val resourcePolicy = monitoring.policy(id)
+        val nextGeneration = ++generation
+        val heapLimit = resourcePolicy.nodeHeapLimitMiB.takeIf { resourcePolicy.enabled }
+        val existingOptions = variables["NODE_OPTIONS"].orEmpty()
+        if (heapLimit != null) {
+            require(!LaunchConfig.hasHeapFlag(existingOptions) && !launchConfig.hasHeapOption()) {
+                "INVALID_RESOURCE_POLICY: Remove the existing Node heap option or clear the resource policy limit"
+            }
+        }
+        val preload = if (monitoring.settings.telemetry && monitoring.settings.mode != SamplingMode.DISABLED)
+            runCatching { runtimeManager.telemetry() }.getOrNull() else null
+        val telemetry = preload?.let {
+            val dir = File(base, "monitor-telemetry").apply { mkdirs() }
+            val file = File(dir, "$nextGeneration.json")
+            if (dir.canonicalFile == dir.absoluteFile &&
+                runCatching { File(file.path + ".active").createNewFile() }.getOrDefault(false)) file else null
+        }
         pb.environment().apply {
             clear()
             putAll(mapOf("PATH" to commandPath, "HOME" to home.absolutePath, "TMPDIR" to tmp.absolutePath,
@@ -234,10 +263,24 @@ class Manager(private val ctx: Context) {
                 "npm_config_cache" to File(home, "npm-cache").absolutePath, "NODE_ENV" to "production"))
             putAll(variables)
             put("NODEHOST_REPORT_LAUNCHER_PID", "1")
+            val extra = buildList {
+                if (heapLimit != null) add("--max-old-space-size=$heapLimit")
+                if (telemetry != null) add("--require \"${preload.absolutePath}\"")
+            }
+            if (extra.isNotEmpty()) put("NODE_OPTIONS", (extra + existingOptions).joinToString(" ").trim())
+            if (telemetry != null) {
+                put("NODEHOST_TELEMETRY_FILE", telemetry.absolutePath)
+                put("NODEHOST_TELEMETRY_GENERATION", nextGeneration.toString())
+                if (launchConfig.usesNpm) put("NODEHOST_TELEMETRY_NPM_WRAPPER", args[4])
+                else remove("NODEHOST_TELEMETRY_NPM_WRAPPER")
+            } else {
+                remove("NODEHOST_TELEMETRY_FILE")
+                remove("NODEHOST_TELEMETRY_GENERATION")
+                remove("NODEHOST_TELEMETRY_NPM_WRAPPER")
+            }
         }
         registry.reserve(id, port)
         val runId = UUID.randomUUID().toString()
-        val nextGeneration = ++generation
         val process = try {
             store.runInTransaction {
                 history.begin(ServerRunRow(runId, id, nextGeneration, System.currentTimeMillis(),
@@ -247,11 +290,15 @@ class Manager(private val ctx: Context) {
             pb.start()
         } catch (e: Exception) {
             registry.release(id, port)
+            telemetry?.let { File(it.path + ".active").delete() }
             history.finish(runId, System.currentTimeMillis(), 0, null, "launch_failed", "FAILED")
             history.setIntent(ServerIntentRow(id, false))
             throw e
         }
-        val run = Run(process, port, SystemClock.elapsedRealtime(), nextGeneration, runId, retry?.attempt ?: 0,
+        val started = SystemClock.elapsedRealtime()
+        val observed = MonitoredProcess(id, nextGeneration,
+            if (launchConfig.usesNpm) ProcessRole.NPM_SCRIPT else ProcessRole.NODE_SERVER, process, started, telemetry = telemetry)
+        val run = Run(observed, process, port, started, nextGeneration, runId, retry?.attempt ?: 0,
             healthConfig, cfg.optLong("startupTimeoutMs", limits.startupMs), restartPolicy,
             cfg.optBoolean("restoreTunnelAfterRecovery"), retry?.restoreTunnel == true)
         runs[id] = run
@@ -262,7 +309,11 @@ class Manager(private val ctx: Context) {
             readers.execute {
                 runCatching {
                     logs.collect(id, stream, tag, runId, nextGeneration, variables.values,
-                        if (tag == "stderr") { line -> recordLauncherPid(runId, line) } else null)
+                        if (tag == "stderr") { line ->
+                            val identity = observed.accept(line)
+                            if (identity && line.startsWith("NODEHOST_LAUNCHER_PID=")) recordLauncherPid(runId, line)
+                            identity
+                        } else null)
                 }
             }
         }
@@ -368,6 +419,7 @@ class Manager(private val ctx: Context) {
             }
             return
         }
+        run.resourceReason = null
         history.setIntent(ServerIntentRow(id, restart))
         requestStop(id, run, restart)
     }
@@ -404,7 +456,9 @@ class Manager(private val ctx: Context) {
         ))
     }
 
-    fun hostingStatus() = Triple(runs.values.count { it.process.isAlive }, tunnels.activeCount(), activeCount())
+    internal data class HostingStatus(val servers: Int, val tunnels: Int, val npmJobs: Int, val active: Int)
+    internal fun hostingStatus() = HostingStatus(runs.values.count { it.process.isAlive },
+        tunnels.activeCount(), packages.activeCount(), activeCount())
 
     fun activeCount() = runs.size + retries.size + bulk.active().size + packages.activeCount() + if (maintenance) 1 else 0
     private fun tick() {
@@ -457,6 +511,46 @@ class Manager(private val ctx: Context) {
         packages.tick()
         tickFileRestarts(now)
         tickBulk(now)
+        monitoring.tick(now, runs.isNotEmpty() || tunnels.activeCount() > 0 || packages.activeCount() > 0) {
+            val targets = runs.map { (id, run) ->
+                ProcessTarget(run.observed, id, states[id].name, run.probeResult?.elapsedMs?.takeIf { run.probeResult?.error == null },
+                    run.healthObservedAt?.let { now - it })
+            } + tunnels.monitoringTargets() + packages.monitoringTargets()
+            val names = targets.map { it.owned.project }.distinct().associateWith { id ->
+                runCatching { config(id).optString("name", id) }.getOrDefault(id)
+            }
+            targets.map { it.copy(name = names.getValue(it.owned.project)) }
+        }
+    }
+
+    private fun resourceAction(reading: ProcessReading, policy: ResourcePolicy, action: PolicyAction, type: String,
+                               complete: (Boolean) -> Unit) {
+        work.execute {
+            val id = reading.target.owned.project
+            val run = runs[id]
+            val now = SystemClock.elapsedRealtime()
+            val expected = reading.identity
+            val fresh = now - reading.elapsed in 0..5000
+            val applied = if (run == null || expected == null || run.observed !== reading.target.owned ||
+                !run.process.isAlive || run.stopping || !fresh || monitoring.settings.mode == SamplingMode.DISABLED ||
+                packages.reserved(id) || monitoring.policy(id) != policy) false else {
+                val parent = ProcReader.stat(expected.launcher.pid)
+                val child = ProcReader.stat(expected.child.pid)
+                if (parent == null || child == null || !expected.matches(parent, child)) false else {
+                    val restart = action == PolicyAction.RESTART_SERVER
+                    val budget = resourceRestarts.getOrPut(id) { ArrayDeque() }
+                    while (budget.firstOrNull()?.let { now - it >= 30 * 60_000L } == true) budget.removeFirst()
+                    if (restart && budget.size >= policy.maximumRestarts) false else {
+                        if (restart) budget.addLast(now)
+                        run.resourceReason = type
+                        history.setIntent(ServerIntentRow(id, restart))
+                        requestStop(id, run, restart)
+                        true
+                    }
+                }
+            }
+            complete(applied)
+        }
     }
 
     fun fileJob(id: String) = fileCommands.jobStatus(id)
@@ -501,6 +595,7 @@ class Manager(private val ctx: Context) {
                 releaseFileUse(fileUses, id)
                 if (writes) releaseFileUse(fileWrites, id)
                 val reconciled = runCatching {
+                    if (outcome.isSuccess && (writes || method.startsWith("editor.") || files.changed.isNotEmpty())) monitoring.invalidateStorage()
                     if (files.changed.isNotEmpty()) reconcileSourceChange(id, files.changed)
                     val saved = outcome.isSuccess && method == "files.writeText"
                     if (saved && args["restartAfterSave"] == true)
@@ -719,6 +814,7 @@ class Manager(private val ctx: Context) {
                 run.pendingProbe = false
                 run.probeResult = result
                 val observedAt = SystemClock.elapsedRealtime()
+                run.healthObservedAt = observedAt
                 if (result.error == null) {
                     run.successCount++
                     run.failureCount = 0
@@ -762,7 +858,12 @@ class Manager(private val ctx: Context) {
     private fun completeRun(id: String, run: Run, code: Int, now: Long, exitedAt: Long) {
         val failed = run.failure != null || code != 0
         val manual = run.stopping && run.failure == null
-        val reason = run.failure ?: if (manual) {
+        run.observed.telemetry?.let { path ->
+            path.delete()
+            File(path.path + ".sample").delete()
+            File(path.path + ".active").delete()
+        }
+        val reason = run.resourceReason ?: run.failure ?: if (manual) {
             if (run.restart) "manual_restart" else "manual_stop"
         } else "unexpected_exit"
         history.finish(run.runId, System.currentTimeMillis() - (now - exitedAt), exitedAt - run.started, code, reason,

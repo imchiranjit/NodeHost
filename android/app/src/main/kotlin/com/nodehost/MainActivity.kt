@@ -1,6 +1,7 @@
 package com.nodehost
 
 import android.content.Intent
+import com.nodehost.monitoring.MonitoringFailure
 import com.nodehost.packages.PackageFailure
 import com.nodehost.packages.PackageManager
 import com.nodehost.packages.PackageInspection
@@ -21,6 +22,7 @@ class MainActivity : FlutterActivity() {
     private var stream: EventChannel? = null
     private var streamHandler: EventChannel.StreamHandler? = null
     private var picker: MethodChannel.Result? = null
+    private var monitoringExport: Map<*, *>? = null
     private var fileSelection: Pair<String, Boolean>? = null
     private data class FileGrant(val project: String, val uri: String, val write: Boolean, val expires: Long)
     private val fileGrants = ArrayDeque<FileGrant>()
@@ -55,6 +57,28 @@ class MainActivity : FlutterActivity() {
                 return@setMethodCallHandler
             }
             val args = call.arguments as? Map<*, *> ?: emptyMap<String,Any>()
+            if (call.method.startsWith("monitoring.")) {
+                val method = call.method.removePrefix("monitoring.")
+                if (method == "export") {
+                    val format = args["format"]
+                    if (picker != null) result.error("BUSY", "A document picker is already open.", null)
+                    else if (format != "CSV" && format != "JSON") result.error("INVALID_ARGUMENT", "Choose CSV or JSON.", null)
+                    else try {
+                        picker = result
+                        monitoringExport = args
+                        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = if (format == "CSV") "text/csv" else "application/json"
+                            putExtra(Intent.EXTRA_TITLE, if (format == "CSV") "nodehost-metrics.csv" else "nodehost-metrics.json")
+                        }, 44)
+                    } catch (_: Exception) {
+                        picker = null
+                        monitoringExport = null
+                        result.error("MONITORING_EXPORT_FAILED", "Android Documents could not open.", null)
+                    }
+                } else requestMonitoring(method, args, result)
+                return@setMethodCallHandler
+            }
             if (call.method in setOf("files.pick", "files.exportDestination")) {
                 if (picker != null) { result.error("FILE_BUSY", "A document picker is already open", null); return@setMethodCallHandler }
                 val mode = args["mode"] as? String
@@ -380,6 +404,19 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+    private fun requestMonitoring(method: String, args: Map<*, *>, result: MethodChannel.Result) {
+        manager.monitoring.request(method, args) { outcome ->
+            runOnUiThread {
+                outcome.fold(result::success) { error ->
+                    val failure = error as? MonitoringFailure
+                    val invalid = error is IllegalArgumentException
+                    result.error(failure?.code ?: if (invalid) "INVALID_ARGUMENT" else "MONITORING_UNAVAILABLE",
+                        failure?.message ?: if (invalid) "Check the monitoring request." else "Monitoring could not complete this request.", null)
+                }
+            }
+        }
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         streamHandler?.onCancel(null)
         stream?.setStreamHandler(null)
@@ -402,6 +439,17 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Activity result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == 44) {
+            val result = picker
+            val args = monitoringExport
+            picker = null
+            monitoringExport = null
+            val uri = data?.data?.takeIf { resultCode == Activity.RESULT_OK }
+            if (result != null && args != null && uri != null && uri.scheme == "content")
+                requestMonitoring("export", args + ("uri" to uri.toString()), result)
+            else result?.success(null)
+            return
+        }
         if (requestCode == 43) {
             val uris = if (resultCode == Activity.RESULT_OK) {
                 data?.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri.toString() } }

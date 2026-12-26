@@ -1,6 +1,7 @@
 package com.nodehost
 
 import android.os.SystemClock
+import com.nodehost.monitoring.*
 import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -21,10 +22,11 @@ class TunnelManager(
     // All session state is owned by the server supervisor's serialized executor.
     private val sessions = mutableMapOf<String, Session>()
     private val states = mutableMapOf<String, TunnelState>()
-    private var generation = 0L
+    private var generation = System.currentTimeMillis() * 1000
 
     private data class Session(
         val process: Process,
+        val observed: MonitoredProcess,
         val generation: Long,
         val started: Long,
         val config: TunnelConfig,
@@ -81,13 +83,15 @@ class TunnelManager(
             token?.fill(0)
         }
         val now = SystemClock.elapsedRealtime()
-        val session = Session(process, ++generation, now, config, config.hostname?.let { "https://$it" })
+        val nextGeneration = ++generation
+        val session = Session(process, MonitoredProcess(id, nextGeneration, ProcessRole.CLOUDFLARED, process, now),
+            nextGeneration, now, config, config.hostname?.let { "https://$it" })
         sessions[id] = session
         publish(id, TunnelState(TunnelPhase.STARTING, session.generation, session.url, now))
         logs.append(dir, "[NodeHost] Starting connector")
         readers.execute {
             runCatching {
-                logs.collect(process.inputStream, dir, config.mode == "named") { message ->
+                logs.collect(process.inputStream, dir, config.mode == "named", session.observed::accept) { message ->
                     val metrics = metricsLine.matchEntire(message)?.groupValues?.get(1)?.toIntOrNull()
                     val connector = connectorLine.matchEntire(message)?.groupValues?.get(1)
                     val url = if (config.mode == "quick") TunnelConfig.quickUrl(message) else null
@@ -133,6 +137,11 @@ class TunnelManager(
         // The native launcher sends SIGTERM to its child group, then SIGKILL after five seconds.
         // Closing the Process streams via destroy() is safe once the launcher has its own handles.
         session.process.destroy()
+    }
+
+    internal fun monitoringTargets() = sessions.mapNotNull { (id, session) ->
+        if (!session.process.isAlive) null else ProcessTarget(session.observed, id, phase(id).name,
+            tunnelPort = session.metricsPort, connectorId = session.connectorId, reconnects = session.connectionEpoch)
     }
 
     fun activeCount() = sessions.size

@@ -44,6 +44,9 @@ class LaunchConfig(private val source: File, private val config: JSONObject) {
             requireNotNull(script), "--") + scriptArgs
     } else nodeArgs + requireNotNull(entry).absolutePath + scriptArgs
 
+    fun hasHeapOption() = if (usesNpm) hasHeapFlag(scripts(directory).optString(requireNotNull(script)))
+        else nodeArgs.any(::hasHeapFlag)
+
     private fun arguments(key: String): List<String> {
         val array = config.optJSONArray(key) ?: return emptyList()
         require(array.length() <= 64) { "INVALID_CONFIG: Too many arguments" }
@@ -57,6 +60,9 @@ class LaunchConfig(private val source: File, private val config: JSONObject) {
     companion object {
         // Let npm handle shell quoting and argument forwarding for the supported command subset.
         private val nodeCommand = Regex("""node(?:\s+(?:[A-Za-z0-9_./:=@,+%-]+|'[^'\r\n]*'|"[A-Za-z0-9_ ./ :=@,+%-]*"))+""")
+
+        fun hasHeapFlag(value: String): Boolean =
+            Regex("""(?:^|[\s'"])--max[-_]old[-_]space[-_]size(?:[-_]percentage)?(?=$|[=\s'"])""").containsMatchIn(value)
 
         fun scripts(directory: File): JSONObject {
             val pkg = File(directory, "package.json")

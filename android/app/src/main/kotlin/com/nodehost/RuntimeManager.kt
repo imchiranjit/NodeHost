@@ -9,7 +9,7 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
-class RuntimeManager(private val context: Context, base: File) {
+class RuntimeManager(private val context: Context, private val base: File) {
     private val native = File(context.applicationInfo.nativeLibraryDir)
     val node = File(native, "libnode_exec.so")
     val launcher = File(native, "libnh_launch.so")
@@ -111,6 +111,25 @@ class RuntimeManager(private val context: Context, base: File) {
             return cli
         } finally {
             stage.deleteRecursively()
+        }
+    }
+
+    @Synchronized
+    fun telemetry(): File {
+        val asset = "runtime/telemetry/nodehost-telemetry.cjs"
+        val expected = files.getString("asset/$asset")
+        val dir = File(base, "runtime/telemetry").apply { mkdirs() }
+        check(dir.canonicalFile == dir.absoluteFile)
+        val target = File(dir, "$expected.cjs")
+        if (target.canonicalFile == target.absoluteFile && target.isFile && target.inputStream().use(::hash) == expected) return target
+        val stage = Files.createTempFile(dir.toPath(), "preload-", ".cjs").toFile()
+        try {
+            context.assets.open(asset).use { source -> stage.outputStream().use { source.copyTo(it) } }
+            check(stage.inputStream().use(::hash) == expected)
+            Files.move(stage.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return target
+        } finally {
+            stage.delete()
         }
     }
 

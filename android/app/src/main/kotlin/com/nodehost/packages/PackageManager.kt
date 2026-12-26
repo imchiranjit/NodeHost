@@ -1,6 +1,10 @@
 package com.nodehost.packages
 
 import android.content.Context
+import android.os.SystemClock
+import com.nodehost.monitoring.*
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import com.nodehost.DependencyManager
 import com.nodehost.EventStream
 import com.nodehost.LogManager
@@ -18,8 +22,12 @@ import java.util.concurrent.Executors
 internal class PackageManager(
     context: Context, base: File, runtime: RuntimeManager, private val store: Store,
     private val events: EventStream, private val logs: LogManager, private val dependencies: DependencyManager,
-    private val registry: RegistryConfiguration, private val onSupervisor: (() -> Unit) -> Unit,
+    private val registry: RegistryConfiguration, private val storageChanged: () -> Unit, private val onSupervisor: (() -> Unit) -> Unit,
 ) {
+    private val observed = ConcurrentHashMap<String, MonitoredProcess>()
+    private val generations = AtomicLong(System.currentTimeMillis() * 1000)
+    fun monitoringTargets() = observed.values.filter { it.process.isAlive }.map { ProcessTarget(it, it.project, "RUNNING") }
+
     private val dao = store.packages()
     private val commands = NpmCommandExecutor(context, runtime, base)
     private val queries = PackageQueries(commands, registry)
@@ -190,7 +198,12 @@ internal class PackageManager(
             } else {
                 val npm = commands.run(job.root, job.folder, routes, request.arguments(), job.token, request.network,
                     request.timeout, scripts = request.scripts, json = audit, audit = audit,
-                    onLog = { stream, line -> logs.append(job.project, stream, line, job.id) }, exit = { exit = it })
+                    onLog = { stream, line -> logs.append(job.project, stream, line, job.id) }, exit = { exit = it },
+                    observe = { child ->
+                        if (child == null) { observed.remove(job.id); null }
+                        else MonitoredProcess(job.project, generations.incrementAndGet(), ProcessRole.NPM_INSTALL,
+                            child, SystemClock.elapsedRealtime(), job.id).also { observed[job.id] = it }
+                    })
                 if (audit) {
                     val report = PackageInspection.audit(npm).toMutableMap()
                     if (report["status"] == "UNAVAILABLE" && request.auditRegistry != RegistryUrl.PUBLIC &&
@@ -287,6 +300,7 @@ internal class PackageManager(
         persist(job)
         dao.cap(job.project)
         jobs.remove(job.id)
+        storageChanged()
         val compact = job.snapshot.filterKeys { it !in setOf("manifestBefore", "manifestAfter", "result", "packages") }
         if (job.request.action.mutates) {
             val changed = details["changedPaths"] as? List<*>

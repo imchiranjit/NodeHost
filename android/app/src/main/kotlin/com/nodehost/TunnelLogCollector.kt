@@ -38,7 +38,7 @@ class TunnelLogCollector {
         File(dir, "previous.log").delete()
     }
 
-    fun collect(input: InputStream, dir: File, named: Boolean, onMessage: (String) -> Unit) {
+    fun collect(input: InputStream, dir: File, named: Boolean, consume: (String) -> Boolean = { false }, onMessage: (String) -> Unit) {
         input.bufferedReader().use { reader ->
             val buffer = CharArray(2048)
             val line = StringBuilder()
@@ -46,6 +46,11 @@ class TunnelLogCollector {
             fun flush() {
                 if (line.isNotEmpty() && !overflow) {
                     val raw = line.toString()
+                    if (consume(raw)) {
+                        line.setLength(0)
+                        overflow = false
+                        return
+                    }
                     val json = runCatching { JSONObject(raw) }.getOrNull()
                     val message = json?.optString("message") ?: raw.takeIf { it in namedMessages }.orEmpty()
                     if (message.isNotEmpty()) onMessage(message)

@@ -31,6 +31,25 @@ class TunnelSmoke : Instrumentation() {
         try {
             manager = Manager.get(targetContext)
             when (args.getString("suite")) {
+                "monitoring" -> {
+                    val id = fixture("monitoring", "server.js", 19370)
+                    val peer = fixture("esm", "index.mjs", 19371)
+                    report.putString("monitoring", MonitoringSmoke(this, manager, id, peer).run())
+                }
+                "monitoring-ui-create" -> {
+                    val id = fixture("monitoring", "server.js", 19370)
+                    task { manager.update(id, mapOf("name" to "NodeHost disposable monitoring UI fixture")) }
+                    report.putString("fixtureProjectId", id)
+                    created.remove(id)
+                }
+                "monitoring-ui-remove" -> {
+                    val id = requireNotNull(args.getString("fixtureId"))
+                    task {
+                        check(manager.list().single { it["id"] == id }["name"] == "NodeHost disposable monitoring UI fixture")
+                        manager.stop(id)
+                    }
+                    created.add(id)
+                }
                 "packages" -> PackageSmoke(this, manager, fixture("basic", "server.js", 19350)).run()
                 "packages-ui-create" -> {
                     val id = fixture("basic", "server.js", 19351)
@@ -204,7 +223,15 @@ class TunnelSmoke : Instrumentation() {
     private fun fixture(name: String, entry: String, port: Int): String {
         val zip = File.createTempFile(name, ".zip", targetContext.cacheDir)
         return try {
-            context.assets.open("$name.zip").use { data -> zip.outputStream().use { data.copyTo(it) } }
+            if (name == "monitoring") {
+                java.util.zip.ZipOutputStream(zip.outputStream()).use { out ->
+                    for (file in listOf("package.json", "server.js", "install.cjs")) {
+                        out.putNextEntry(java.util.zip.ZipEntry(file))
+                        context.assets.open("monitoring/$file").use { it.copyTo(out) }
+                        out.closeEntry()
+                    }
+                }
+            } else context.assets.open("$name.zip").use { data -> zip.outputStream().use { data.copyTo(it) } }
             task {
                 val metadata = manager.inspect(Uri.fromFile(zip).toString())
                 manager.commit(metadata.getValue("inspectionId") as String, mapOf(

@@ -16,7 +16,7 @@ class HostingService : Service() {
     private val manager by lazy { Manager.get(this) }
     private val main = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
-    private var lastCounts: Pair<Int, Int>? = null
+    private var lastCounts: Triple<Int, Int, Int>? = null
     private var idleSince = 0L
     private var destroyed = false
     private var latestStartId = 0
@@ -27,8 +27,8 @@ class HostingService : Service() {
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "NodeHost servers", NotificationManager.IMPORTANCE_LOW))
         latestStartId = startId
-        val counts = lastCounts ?: (0 to 0)
-        startForeground(NOTIFICATION, notification(counts.first, counts.second))
+        val counts = lastCounts ?: Triple(0, 0, 0)
+        startForeground(NOTIFICATION, notification(counts.first, counts.second, counts.third))
         idleSince = 0
         when (intent?.action) {
             "STOP_ALL" -> manager.work.execute { manager.stopAll() }
@@ -47,13 +47,14 @@ class HostingService : Service() {
     private fun reconcile() {
         val startId = latestStartId
         manager.work.execute {
-            val (servers, tunnels, active) = manager.hostingStatus()
+            val (servers, tunnels, npmJobs, active) = manager.hostingStatus()
             val keepAwake = servers > 0 && manager.settings.read().wakeLock
             main.post status@{
                 if (destroyed || startId != latestStartId) return@status
-                if (lastCounts != (servers to tunnels)) {
-                    lastCounts = servers to tunnels
-                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(servers, tunnels))
+                val counts = Triple(servers, tunnels, npmJobs)
+                if (lastCounts != counts) {
+                    lastCounts = counts
+                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(servers, tunnels, npmJobs))
                 }
                 if (keepAwake && wakeLock == null) {
                     wakeLock = getSystemService(PowerManager::class.java)
@@ -76,11 +77,11 @@ class HostingService : Service() {
         }
     }
 
-    private fun notification(servers: Int, tunnels: Int): Notification {
+    private fun notification(servers: Int, tunnels: Int, npmJobs: Int): Notification {
         val stop = PendingIntent.getService(this, 1, Intent(this, HostingService::class.java).setAction("STOP_ALL"), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("NodeHost hosting").setContentText("$servers active servers · $tunnels tunnel connectors")
+            .setContentTitle("NodeHost hosting").setContentText("$servers servers · $tunnels tunnels · $npmJobs npm jobs")
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, "Stop all", stop).build()).build()
     }
