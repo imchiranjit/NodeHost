@@ -85,7 +85,10 @@ class ProjectRepository(
     }
     fun remove(id: String) {
         config(id)
-        db.remove(id)
+        store.runInTransaction {
+            db.remove(id)
+            store.packages().removeProject(id)
+        }
         folder(id).deleteRecursively()
     }
 

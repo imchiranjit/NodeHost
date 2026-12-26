@@ -21,3 +21,7 @@ Before upgrading an operational deployment, stop managed workloads cleanly, expo
 A database upgraded to schema 6 cannot be opened by the original 0.2.0 binary. Prefer a forward fix signed with the same key. Restore an earlier complete backup only as part of a separately authorized recovery, with its original compatible APK and matching Keystore context. Never clear app data or replace individual database files on a live deployment.
 
 The synthetic Room migration test creates its own schema-2 database, verifies preserved project settings and encrypted tunnel bytes, decrypts the migrated synthetic environment value, and verifies cascading deletion on the isolated test database.
+
+## Schema 6 to 7
+
+Creates package history and package settings tables. Existing project configuration, tunnel, environment, execution and dependency rows are preserved. Package history references projects with cascade deletion and a project/time index. The settings table uses an owner and key pair for per-project and application settings. Registry credentials use ciphertext and IV fields. Project deletion removes package settings for that owner.

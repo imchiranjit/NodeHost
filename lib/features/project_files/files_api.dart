@@ -23,6 +23,7 @@ class ProjectFilesApi {
   static bool sensitive(String path) => path.split('/').any(
         (name) =>
             name == 'node_modules' ||
+            name == '.npmrc' ||
             name == '.env' ||
             name.startsWith('.env.'),
       );

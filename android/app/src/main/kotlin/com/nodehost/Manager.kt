@@ -1,6 +1,7 @@
 package com.nodehost
 
 import android.content.Context
+import com.nodehost.packages.*
 import android.os.SystemClock
 import com.nodehost.files.*
 import org.json.JSONObject
@@ -25,7 +26,8 @@ class Manager(private val ctx: Context) {
     val runtimeManager = RuntimeManager(ctx, base)
     private val runtime = runtimeManager.node
     private val launcher = runtimeManager.launcher
-    private val dependencies = DependencyManager(store.dependencies(), runtimeManager)
+    private val registryConfiguration = RegistryConfiguration(store.packages())
+    private val dependencies = DependencyManager(store.dependencies(), runtimeManager, registryConfiguration::fingerprint)
     private val runs = mutableMapOf<String, Run>()
     private val states = ServerStateMachine()
     private val registry = ProcessRegistry()
@@ -52,6 +54,7 @@ class Manager(private val ctx: Context) {
     private var maintenance = false
     private val runtimeWorker = Executors.newSingleThreadExecutor()
     val logs = LogManager({ id -> File(folder(id), "logs") }, settings, events)
+    private val packages = PackageManager(ctx, base, runtimeManager, store, events, logs, dependencies, registryConfiguration) { work.execute(it) }
     private var nextPrune = 0L
     val tunnels = TunnelManager(
         TunnelRepository(store.tunnels()), TunnelRuntime(ctx, launcher), work, readers,
@@ -60,7 +63,7 @@ class Manager(private val ctx: Context) {
         ::tunnelReadyPort, { settings.read().tunnels }, events,
     )
     private data class Run(val process: Process, val port: Int, val started: Long,
-                           val install: Boolean, val generation: Long, val runId: String, val restartCount: Int,
+                           val generation: Long, val runId: String, val restartCount: Int,
                            val health: HealthConfig, val startupTimeout: Long, val policy: RestartPolicy, val restoreOnCrash: Boolean,
                            var restoreTunnel: Boolean,
                            var pendingProbe: Boolean = false, var nextProbe: Long = 0,
@@ -76,6 +79,7 @@ class Manager(private val ctx: Context) {
                     history.endInterrupted(System.currentTimeMillis())
                     history.resetIntents()
                     store.dependencies().interrupt()
+                    packages.reconcile()
                 }
                 runCatching { store.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
                 val ids = db.all().mapTo(hashSetOf()) { it.id }
@@ -95,7 +99,7 @@ class Manager(private val ctx: Context) {
     fun verifyRuntime(repair: Boolean, completed: (Result<Map<String, Any?>>) -> Unit) {
         require(!maintenance) { "BUSY: Runtime maintenance is already active" }
         if (repair) {
-            require(activeCount() == 0 && tunnels.activeCount() == 0) { "INVALID_STATE: Stop servers and jobs before repairing npm" }
+            require(activeCount() == 0 && !packages.hasQueries() && tunnels.activeCount() == 0) { "INVALID_STATE: Stop servers and jobs before repairing npm" }
         }
         maintenance = true
         runtimeWorker.execute {
@@ -121,7 +125,7 @@ class Manager(private val ctx: Context) {
     fun commit(inspectionId: String, data: Map<*, *>) = projects.commit(inspectionId, data)
 
     fun update(id: String, data: Map<*, *>) {
-        require(id !in fileWrites) { "FILE_BUSY: Wait for the file operation to finish" }
+        require(id !in fileWrites && !packages.uses(id)) { "FILE_BUSY: Wait for the project operation to finish" }
         require(!busy(id)) { "INVALID_STATE: Stop the server first" }
         projects.update(id, data)
     }
@@ -145,15 +149,15 @@ class Manager(private val ctx: Context) {
             put("dependencyState", runCatching {
                 dependency(row.id, JSONObject(row.configuration)).status
             }.getOrDefault("STALE"))
-            put("generation", run?.takeUnless { it.install }?.generation); put("jobState", if (run?.install == true) "INSTALLING" else null)
+            put("generation", run?.generation); put("jobState", if (packages.reserved(row.id)) "INSTALLING" else null)
             put("launchError", runCatching { LaunchConfig(source(row.id), JSONObject(row.configuration)) }.exceptionOrNull()?.message)
             put("fileRestartReason", fileRestartReasons[row.id])
             put("fileWatchSuspended", watches[row.id]?.suspended == true)
-            put("error", errors[row.id]); put("uptimeSeconds", if (run != null && !run.install) (SystemClock.elapsedRealtime() - run.started)/1000 else 0)
+            put("error", errors[row.id]); put("uptimeSeconds", if (run != null) (SystemClock.elapsedRealtime() - run.started)/1000 else 0)
         }
     }
     fun remove(id: String) {
-        require(id !in fileUses) { "FILE_BUSY: Wait for project file operations to finish" }
+        require(id !in fileUses && !packages.uses(id)) { "FILE_BUSY: Wait for project operations to finish" }
         fileRestarts.remove(id)
         fileRestartReasons.remove(id)
         watches.remove(id)
@@ -182,7 +186,7 @@ class Manager(private val ctx: Context) {
     private fun tunnelReadyPort(id: String): Int? {
         val run = runs[id] ?: return null
         return run.port.takeIf {
-            !run.install && !run.stopping && run.process.isAlive && states[id] == ServerState.RUNNING && run.lastSuccess != null && !(run.health.enabled && run.health.type == HealthType.PROCESS_ONLY)
+            !run.stopping && run.process.isAlive && states[id] == ServerState.RUNNING && run.lastSuccess != null && !(run.health.enabled && run.health.type == HealthType.PROCESS_ONLY)
         }
     }
 
@@ -192,40 +196,27 @@ class Manager(private val ctx: Context) {
         return history.clear(id, before)
     }
 
-    private fun launch(id: String, install: Boolean, retry: Retry? = null): String {
+    private fun launch(id: String, retry: Retry? = null): String {
         require(id !in fileWrites) { "FILE_BUSY: Wait for the source operation to finish" }
-        require(!busy(id)) { "BUSY: Project is busy" }
+        require(!busy(id) && !packages.reserved(id)) { "BUSY: Project is busy" }
         require(!maintenance) { "BUSY: Runtime maintenance is in progress" }
         val limits = settings.read()
-        val concurrent = runs.values.count { it.install == install }
-        require(concurrent < if (install) limits.installs else limits.servers) { "CONCURRENCY_LIMIT: Concurrent process limit reached" }
+        require(runs.size < limits.servers) { "CONCURRENCY_LIMIT: Concurrent process limit reached" }
         runtimeManager.checkNode()
         val cfg = config(id)
         val port = cfg.getInt("port")
         val healthConfig = HealthConfig.read(cfg.optJSONObject("healthCheck"))
         val restartPolicy = RestartPolicy.read(cfg.optJSONObject("restartPolicy"))
-        require(install || cfg.optBoolean("enabled", true)) { "INVALID_STATE: Project is disabled" }
-        val root = if (install) dependencyDirectory(id, cfg) else source(id)
-        val args = mutableListOf(launcher.absolutePath, "--controlled",
-            cfg.optLong("shutdownTimeoutMs", limits.shutdownMs).toString(), runtime.absolutePath)
-        val launchConfig = if (install) null else LaunchConfig(root, cfg)
-        if (install) {
-            args += listOf(
-                runtimeManager.npm().absolutePath,
-                if (listOf("package-lock.json", "npm-shrinkwrap.json").any { File(root, it).isFile }) "ci" else "install",
-                "--ignore-scripts",
-                "--strict-ssl=true",
-                "--no-audit",
-                "--no-fund"
-            )
-        } else {
-            require(dependency(id).status in setOf("READY", "NOT_REQUIRED")) { "DEPENDENCIES_REQUIRED: Install dependencies first" }
-            args += requireNotNull(launchConfig).arguments { runtimeManager.npm() }
-        }
+        require(cfg.optBoolean("enabled", true)) { "INVALID_STATE: Project is disabled" }
+        val launchConfig = LaunchConfig(source(id), cfg)
+        require(dependency(id).status in setOf("READY", "NOT_REQUIRED")) { "DEPENDENCIES_REQUIRED: Install dependencies first" }
+        val args = listOf(launcher.absolutePath, "--controlled",
+            cfg.optLong("shutdownTimeoutMs", limits.shutdownMs).toString(), runtime.absolutePath) +
+            launchConfig.arguments { runtimeManager.npm() }
         val tmp = File(folder(id), "tmp").apply { mkdirs() }
         val home = File(folder(id), "home").apply { mkdirs() }
-        val pb = ProcessBuilder(args).directory(launchConfig?.directory ?: root)
-        val commandPath = if (launchConfig?.usesNpm == true) {
+        val pb = ProcessBuilder(args).directory(launchConfig.directory)
+        val commandPath = if (launchConfig.usesNpm) {
             val bin = File(base, "commands").apply { mkdirs() }
             val node = File(bin, "node").toPath()
             val expected = runtime.toPath()
@@ -235,59 +226,49 @@ class Manager(private val ctx: Context) {
             }
             bin.absolutePath + ":/system/bin"
         } else "/system/bin"
-        val env = pb.environment(); env.clear()
-        env.putAll(mapOf("PATH" to commandPath, "HOME" to home.absolutePath, "TMPDIR" to tmp.absolutePath,
-            "PORT" to port.toString(), "HOST" to cfg.getString("host"), "npm_config_cache" to File(home,"npm-cache").absolutePath,
-            "NODE_ENV" to "production"))
-        val variables = if (install) emptyMap() else environment.load(id)
-        if (install) { env.remove("NODE_ENV"); env["npm_config_include"] = "dev" }
-        else {
-            env.putAll(variables)
-            env["NODEHOST_REPORT_LAUNCHER_PID"] = "1"
+        val variables = environment.load(id)
+        pb.environment().apply {
+            clear()
+            putAll(mapOf("PATH" to commandPath, "HOME" to home.absolutePath, "TMPDIR" to tmp.absolutePath,
+                "PORT" to port.toString(), "HOST" to cfg.getString("host"),
+                "npm_config_cache" to File(home, "npm-cache").absolutePath, "NODE_ENV" to "production"))
+            putAll(variables)
+            put("NODEHOST_REPORT_LAUNCHER_PID", "1")
         }
-        if (!install) registry.reserve(id, port)
+        registry.reserve(id, port)
         val runId = UUID.randomUUID().toString()
         val nextGeneration = ++generation
         val process = try {
-            if (install) dependencies.begin(id, runId)
-            if (!install) {
-                store.runInTransaction {
-                    history.begin(ServerRunRow(runId, id, nextGeneration, System.currentTimeMillis(),
-                        port = port, restartCount = retry?.attempt ?: 0))
-                    history.setIntent(ServerIntentRow(id, true))
-                }
+            store.runInTransaction {
+                history.begin(ServerRunRow(runId, id, nextGeneration, System.currentTimeMillis(),
+                    port = port, restartCount = retry?.attempt ?: 0))
+                history.setIntent(ServerIntentRow(id, true))
             }
             pb.start()
         } catch (e: Exception) {
-            if (install) dependencies.finish(id, runId, root, null, false)
-            if (!install) {
-                registry.release(id, port)
-                history.finish(runId, System.currentTimeMillis(), 0, null, "launch_failed", "FAILED")
-                history.setIntent(ServerIntentRow(id, false))
-            }
+            registry.release(id, port)
+            history.finish(runId, System.currentTimeMillis(), 0, null, "launch_failed", "FAILED")
+            history.setIntent(ServerIntentRow(id, false))
             throw e
         }
-        val run = Run(process, port, SystemClock.elapsedRealtime(), install, nextGeneration, runId, retry?.attempt ?: 0,
+        val run = Run(process, port, SystemClock.elapsedRealtime(), nextGeneration, runId, retry?.attempt ?: 0,
             healthConfig, cfg.optLong("startupTimeoutMs", limits.startupMs), restartPolicy,
             cfg.optBoolean("restoreTunnelAfterRecovery"), retry?.restoreTunnel == true)
         runs[id] = run
-        log(id, if (install) "Installing dependencies with lifecycle scripts disabled" else "Starting on port $port")
-        if (!install) transition(id, ServerState.STARTING)
+        log(id, "Starting on port $port")
+        transition(id, ServerState.STARTING)
         errors.remove(id)
         listOf("stdout" to process.inputStream, "stderr" to process.errorStream).forEach { (tag, stream) ->
             readers.execute {
                 runCatching {
-                    logs.collect(id, stream, if (install) "npm.$tag" else tag, runId, nextGeneration, variables.values,
-                        if (!install && tag == "stderr") { line -> recordLauncherPid(runId, line) } else null)
+                    logs.collect(id, stream, tag, runId, nextGeneration, variables.values,
+                        if (tag == "stderr") { line -> recordLauncherPid(runId, line) } else null)
                 }
             }
         }
-        if (install) {
-            events.emit("job.progress", id, nextGeneration, mapOf("jobId" to runId, "state" to "INSTALLING"))
-            events.emit("dependency.state", id, nextGeneration, dependencyStatus(id))
-        }
         return runId
     }
+
     private fun recordLauncherPid(runId: String, line: String): Boolean {
         if (!line.startsWith("NODEHOST_LAUNCHER_PID=")) return false
         val pid = line.substringAfter('=').toIntOrNull()?.takeIf { it > 1 } ?: return false
@@ -299,9 +280,9 @@ class Manager(private val ctx: Context) {
     }
 
     fun start(id: String) {
-        if (id in retries || runs[id]?.let { !it.install && !it.stopping } == true) return
+        if (id in retries || runs[id]?.let { !it.stopping } == true) return
         restartBudgets.remove(id)
-        launch(id, false)
+        launch(id)
     }
     private fun dependencyDirectory(id: String, cfg: JSONObject): File {
         val root = source(id)
@@ -315,16 +296,63 @@ class Manager(private val ctx: Context) {
         mapOf("status" to row.status, "fingerprint" to row.fingerprint, "jobId" to row.jobId, "error" to row.error)
     }
 
-    fun install(id: String) = launch(id, true)
+    fun install(id: String): String {
+        val root = dependencyDirectory(id, config(id))
+        val action = if (listOf("package-lock.json", "npm-shrinkwrap.json").any { File(root, it).isFile })
+            PackageAction.CLEAN_INSTALL else PackageAction.INSTALL_ALL
+        val job = beginPackage(id, root, OperationRequest.parse(action, emptyMap<String, Any>()), legacy = true)
+        return job.getValue("jobId") as String
+    }
+
+    private fun beginPackage(id: String, root: File, request: OperationRequest, legacy: Boolean = false): Map<String, Any?> {
+        if (maintenance || id in fileWrites || (!legacy && request.action.mutates && id in fileUses))
+            packageError("PACKAGE_OPERATION_BUSY", "Wait for current project and runtime operations to finish.")
+        if (request.action.mutates && packages.activeMutations() >= settings.read().installs)
+            packageError("PACKAGE_OPERATION_BUSY", "The concurrent package mutation limit was reached.")
+        val running = request.action.mutates && busy(id)
+        if (running && !request.stop) packageError("PACKAGE_SERVER_RUNNING", "Authorize stopping this server and its tunnel before changing dependencies.")
+        if (!legacy && request.action.mutates && root != dependencyDirectory(id, config(id)))
+            packageError("PACKAGE_WORKSPACE_UNSUPPORTED", "The package manager currently modifies project-root dependencies only.")
+        val snapshot = packages.begin(id, root, folder(id), request, running,
+            { running && (busy(id) || tunnels.active(id)) }, { if (running) start(id) }, legacy)
+        if (running) stop(id)
+        if (legacy) {
+            dependencies.begin(id, snapshot.getValue("jobId") as String)
+            events.emit("dependency.state", id, payload = dependencyStatus(id))
+        }
+        return snapshot
+    }
+
+    fun packageCommand(method: String, id: String, args: Map<*, *>, complete: (Result<Any?>) -> Unit) {
+        config(id)
+        val root = source(id)
+        val action = PackageManager.actions[method]
+        when {
+            action != null -> {
+                if (action in setOf(PackageAction.CACHE_CLEAR, PackageAction.AUDIT, PackageAction.RESTORE) && !args.bool("confirmed"))
+                    packageError("TRUST_REQUIRED", "Confirm this operation before proceeding.")
+                val request = OperationRequest.parse(action, args)
+                complete(Result.success(beginPackage(id, root, request)))
+            }
+            method in PackageManager.localMethods -> complete(Result.success(packages.local(id, method, args)))
+            else -> {
+                if (maintenance && method !in setOf("registry.list", "registry.test"))
+                    packageError("PACKAGE_OPERATION_BUSY", "Wait for runtime maintenance.")
+                if (id in fileWrites && method in setOf("listInstalled", "dependencyTree", "listOutdated", "explain"))
+                    packageError("PACKAGE_OPERATION_BUSY", "Wait for the file changes to finish.")
+                packages.query(id, root, folder(id), method, args, complete)
+            }
+        }
+    }
 
     fun cancelInstall(id: String, job: String?) {
         config(id)
-        val run = runs[id]?.takeIf { it.install && (job == null || it.runId == job) } ?: return
-        requestStop(id, run)
+        packages.cancel(id, job)
     }
 
     fun stop(id: String, restart: Boolean = false) {
         config(id)
+        if (restart && packages.reserved(id)) packageError("PACKAGE_OPERATION_BUSY", "Wait for package changes before restarting.")
         if (!restart) {
             bulk.skipPending(id)
             fileRestarts.remove(id)
@@ -333,15 +361,14 @@ class Manager(private val ctx: Context) {
         retries.remove(id)
         restartBudgets.remove(id)
         val run = runs[id] ?: run {
-            if (restart) launch(id, false) else {
+            if (restart) launch(id) else {
                 history.setIntent(ServerIntentRow(id, false))
                 transition(id, ServerState.STOPPED)
                 errors.remove(id)
             }
             return
         }
-        require(!restart || !run.install) { "Cannot restart an installation" }
-        if (!run.install) history.setIntent(ServerIntentRow(id, restart))
+        history.setIntent(ServerIntentRow(id, restart))
         requestStop(id, run, restart)
     }
 
@@ -350,7 +377,7 @@ class Manager(private val ctx: Context) {
         tunnels.stop(id)
         if (!run.stopping) {
             run.stopping = true
-            if (!run.install) transition(id, ServerState.STOPPING)
+            transition(id, ServerState.STOPPING)
             run.waitingForTunnel = tunnels.active(id)
             if (!run.waitingForTunnel) stopProcess(run)
         }
@@ -363,6 +390,7 @@ class Manager(private val ctx: Context) {
 
     fun stopAll() {
         bulk.cancelStarts()
+        packages.cancelAll()
         tunnels.stopAll()
         (runs.keys + retries.keys).toList().forEach { stop(it) }
     }
@@ -376,9 +404,9 @@ class Manager(private val ctx: Context) {
         ))
     }
 
-    fun hostingStatus() = Triple(runs.values.count { !it.install && it.process.isAlive }, tunnels.activeCount(), activeCount())
+    fun hostingStatus() = Triple(runs.values.count { it.process.isAlive }, tunnels.activeCount(), activeCount())
 
-    fun activeCount() = runs.size + retries.size + bulk.active().size + if (maintenance) 1 else 0
+    fun activeCount() = runs.size + retries.size + bulk.active().size + packages.activeCount() + if (maintenance) 1 else 0
     private fun tick() {
         tunnels.tick()
         val now = SystemClock.elapsedRealtime()
@@ -389,7 +417,7 @@ class Manager(private val ctx: Context) {
         for ((id, retry) in retries.toMap()) {
             if (now < retry.due || id in fileWrites) continue
             retries.remove(id)
-            runCatching { launch(id, false, retry) }.onFailure {
+            runCatching { launch(id, retry) }.onFailure {
                 transition(id, ServerState.FAILED)
                 history.setIntent(ServerIntentRow(id, false))
                 errors[id] = it.message ?: "Recovery launch failed"
@@ -406,23 +434,13 @@ class Manager(private val ctx: Context) {
                 val code = run.process.exitValue()
                 log(id, "Process exited ($code)")
                 runs.remove(id)
-                if (!run.install) registry.release(id, run.port)
-                if (run.install) {
-                    runCatching {
-                        dependencies.finish(id, run.runId, dependencyDirectory(id, config(id)), code, run.stopping)
-                    }.onFailure {
-                        dependencies.finish(id, run.runId, source(id), null, run.stopping)
-                    }
-                    val status = dependencyStatus(id)
-                    events.emit("dependency.state", id, run.generation, status)
-                    events.emit("job.finished", id, run.generation, status)
-                }
-                if (!run.install) completeRun(id, run, code, now, run.exitedAt ?: now)
+                registry.release(id, run.port)
+                completeRun(id, run, code, now, run.exitedAt ?: now)
             } else if (run.stopping) {
                 if (run.waitingForTunnel) {
                     if (!tunnels.active(id)) stopProcess(run)
                 }
-            } else if (!run.install) {
+            } else {
                 if (states[id] == ServerState.STARTING && now - run.started > run.startupTimeout) {
                     run.failure = "START_TIMEOUT"
                     requestStop(id, run)
@@ -436,6 +454,7 @@ class Manager(private val ctx: Context) {
                 }
             }
         }
+        packages.tick()
         tickFileRestarts(now)
         tickBulk(now)
     }
@@ -470,7 +489,7 @@ class Manager(private val ctx: Context) {
             return
         }
         val writes = fileCommands.sourceMutation(method)
-        if (writes && runs[id]?.install == true) fail("FILE_BUSY", "Wait for dependency installation to finish.")
+        if (writes && packages.uses(id)) fail("FILE_BUSY", "Wait for dependency installation to finish.")
         if (fileUses.values.sum() >= 32) fail("FILE_BUSY", "Too many pending file operations.")
         fileUses[id] = (fileUses[id] ?: 0) + 1
         if (writes) fileWrites[id] = (fileWrites[id] ?: 0) + 1
@@ -507,14 +526,17 @@ class Manager(private val ctx: Context) {
         val inputs = setOf("package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc").map {
             if (working == ".") it else "$working/$it"
         }
-        if (paths.any { changed -> inputs.any { it == changed || it.startsWith("$changed/") } }) {
+        val affectsLaunch = paths.any { changed -> inputs.any { it == changed || it.startsWith("$changed/") } }
+        if (affectsLaunch || paths.any { it in PackageManifest.inputs })
+            events.emit("package.manifestChanged", id, payload = mapOf("paths" to paths.toList()))
+        if (affectsLaunch) {
             dependencies.invalidate(id)
             events.emit("dependency.invalidated", id, payload = mapOf("status" to runCatching { dependency(id).status }.getOrDefault("STALE")))
         }
     }
 
     private fun scheduleFileRestart(id: String, reason: String, delay: Long) {
-        if (runs[id]?.let { !it.install && !it.stopping && it.process.isAlive } == true)
+        if (runs[id]?.let { !it.stopping && it.process.isAlive } == true)
             fileRestarts[id] = (SystemClock.elapsedRealtime() + delay) to reason
     }
 
@@ -522,7 +544,7 @@ class Manager(private val ctx: Context) {
         for ((id, pending) in fileRestarts.toMap()) {
             if (now < pending.first || id in fileWrites) continue
             fileRestarts.remove(id)
-            if (runs[id]?.let { !it.install && !it.stopping && it.process.isAlive } != true) continue
+            if (runs[id]?.let { !it.stopping && it.process.isAlive } != true) continue
             runCatching {
                 LaunchConfig(source(id), config(id))
                 require(dependency(id).status in setOf("READY", "NOT_REQUIRED")) { "Install dependencies before restarting." }
@@ -536,7 +558,7 @@ class Manager(private val ctx: Context) {
         }
         watches.keys.retainAll(runs.keys + retries.keys)
         for ((id, run) in runs) {
-            if (run.install || run.stopping || states[id] != ServerState.RUNNING || id in fileWrites) continue
+            if (run.stopping || states[id] != ServerState.RUNNING || id in fileWrites) continue
             if (config(id).optString("fileRestartMode") != "WATCH_PROJECT") continue
             val watch = watches.getOrPut(id) { Watch() }
             if (watch.pending || watch.suspended || now < watch.next) continue
@@ -638,7 +660,7 @@ class Manager(private val ctx: Context) {
                             BulkOperations.Result("SKIPPED", "Already stopped")
                         stopping -> { stop(item.id); null }
                         !cfg.optBoolean("enabled", true) -> BulkOperations.Result("SKIPPED", "Project is disabled")
-                        run?.install == true -> BulkOperations.Result("SKIPPED", "Dependency installation is active")
+                        packages.reserved(item.id) -> BulkOperations.Result("SKIPPED", "Dependency installation is active")
                         !restarting && (state == ServerState.RUNNING || state == ServerState.UNHEALTHY ||
                             state == ServerState.STARTING || state == ServerState.RESTARTING) ->
                             BulkOperations.Result("SKIPPED", "Server is already active")
@@ -662,12 +684,12 @@ class Manager(private val ctx: Context) {
 
     fun getHealth(id: String): Map<String, Any?> {
         config(id)
-        return healthSnapshot(runs[id]?.takeUnless { it.install })
+        return healthSnapshot(runs[id])
     }
 
     fun checkHealth(id: String): Map<String, Any?> {
         config(id)
-        val run = requireNotNull(runs[id]?.takeUnless { it.install || it.stopping }) { "INVALID_STATE: Server is not active" }
+        val run = requireNotNull(runs[id]?.takeUnless { it.stopping }) { "INVALID_STATE: Server is not active" }
         probe(id, run, SystemClock.elapsedRealtime())
         return mapOf("generation" to run.generation, "pending" to true)
     }

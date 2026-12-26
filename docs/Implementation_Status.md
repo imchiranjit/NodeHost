@@ -1,5 +1,12 @@
 # NodeHost implementation status
 
+## Package manager (0.5.0)
+
+Project details and the file explorer open the package manager. Kotlin owns discovery, supervised npm jobs, file coordination, registry authentication, audit and cache. Room 7 adds bounded operation history and package settings through a non-destructive migration. The ARM64 Node.js, npm, cloudflared and launcher bytes retain the verified baseline.
+
+Graphical mutations use the project root. Workspace mutation, native addon compilation, private-registry production authentication and device-specific acceptance are tracked in the [package manager guide](Package_Manager.md) and [0.5.0 device report](Device_Test_Results_V0.5.0.md). The results below remain historical.
+
+
 ## v0.4.0 file manager and editor
 
 The Flutter file manager and editor use native project-relative operations, Android Documents, atomic revision-checked saves, bounded search, and project-scoped drafts, versions and trash. File changes integrate with dependency status and the existing server supervisor. Room stays at version 6. See the [feature architecture](V0.4.0_Architecture.md) and [observed device results](Device_Test_Results_V0.4.0.md).

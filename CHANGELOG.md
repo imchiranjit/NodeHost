@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Added graphical npm discovery, version and compatibility review, scoped installs, direct dependency removal, within-range updates and lazy dependency inspection.
+- Added opt-in auditing, cache verification and cleanup, offline install mode, and HTTPS registry settings with encrypted per-project credentials.
+- Unified package mutations with the existing supervisor, launcher, file-editor revision checks, dependency fingerprints, EventChannel and redacted logs.
+- Added Room schema 7 for package settings and history through a non-destructive migration. Retained the existing runtime distribution and Android npm asset packaging.
+
 ## 0.4.0
 
 - Added project browsing, file operations, Android Documents import and export, sharing, previews and trash.

@@ -51,7 +51,7 @@ interface EnvironmentDao {
     fun activate(project: String, profile: String)
 }
 
-private object EnvironmentSecrets {
+internal object EnvironmentSecrets {
     private const val alias = "nodehost-environment-v1"
 
     private fun key(create: Boolean): SecretKey {
@@ -68,6 +68,7 @@ private object EnvironmentSecrets {
 
     private fun aad(profile: String, name: String) = "$profile:$name".toByteArray()
 
+    @Synchronized
     fun encode(profile: String, name: String, value: String, secret: Boolean): EnvironmentVariableRow {
         if (!secret) return EnvironmentVariableRow(profile, name, value.toByteArray(), null)
         return runCatching {
