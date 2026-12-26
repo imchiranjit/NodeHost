@@ -29,10 +29,7 @@ def rotated():
 
 
 def activate_console():
-    # The terminal is the central expanded surface. Accessibility exposes its text input
-    # once tapped but does not expose the canvas cursor.
-    x, y = map(int, re.findall(r"(\d+)x(\d+)", shell("wm", "size"))[-1])
-    shell("input", "tap", str(min(x, y) // 2), "560")
+    press("Show terminal keyboard")
     wait("Android software keyboard not shown",
          lambda: "mInputShown=true" in shell("dumpsys", "input_method"), 8)
 

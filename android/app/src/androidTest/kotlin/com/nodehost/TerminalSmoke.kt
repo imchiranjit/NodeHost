@@ -190,6 +190,13 @@ internal class TerminalSmoke(
             val installing = Session(mapOf("sessionId" to npmInstall["sessionId"], "generation" to npmInstall["generation"]))
             started.add(installing)
             check(runCatching { task { manager.install(project) } }.exceptionOrNull()?.message?.contains("Wait") == true)
+            val deniedWrite = runCatching {
+                task {
+                    manager.fileCommand("files.create", project, mapOf("relativePath" to "should-not-write",
+                        "content" to "fixture")) {}
+                }
+            }.exceptionOrNull()
+            check(deniedWrite != null && !File(root, "should-not-write").exists())
             installing.exits()
             check(installing.snapshot()["exitCode"] == 0) { installing.read(); installing.output.toString(Charsets.UTF_8.name()) }
             val ci = create("NPM_COMMAND", project, listOf("ci", "--offline", "--no-audit"),

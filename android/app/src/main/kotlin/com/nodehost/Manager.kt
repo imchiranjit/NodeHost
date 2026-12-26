@@ -429,7 +429,8 @@ class Manager(private val ctx: Context) {
             else -> {
                 if (maintenance && method !in setOf("registry.list", "registry.test"))
                     packageError("PACKAGE_OPERATION_BUSY", "Wait for runtime maintenance.")
-                if (id in fileWrites && method in setOf("listInstalled", "dependencyTree", "listOutdated", "explain"))
+                if ((id in fileWrites || terminal.mutationActive(id)) &&
+                    method in setOf("listInstalled", "dependencyTree", "listOutdated", "explain"))
                     packageError("PACKAGE_OPERATION_BUSY", "Wait for the file changes to finish.")
                 packages.query(id, root, folder(id), method, args, complete)
             }
@@ -627,7 +628,8 @@ class Manager(private val ctx: Context) {
             return
         }
         val writes = fileCommands.sourceMutation(method)
-        if (writes && packages.uses(id)) fail("FILE_BUSY", "Wait for dependency installation to finish.")
+        if (writes && (packages.uses(id) || terminal.mutationActive(id)))
+            fail("FILE_BUSY", "Wait for dependency installation to finish.")
         if (fileUses.values.sum() >= 32) fail("FILE_BUSY", "Too many pending file operations.")
         fileUses[id] = (fileUses[id] ?: 0) + 1
         if (writes) fileWrites[id] = (fileWrites[id] ?: 0) + 1

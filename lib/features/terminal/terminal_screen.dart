@@ -774,6 +774,9 @@ class _TerminalScreenState extends State<TerminalScreen>
         ]),
       );
 
+  GlobalObjectKey<TerminalViewState> terminalKey(TerminalTab tab) =>
+      GlobalObjectKey<TerminalViewState>(tab.terminal);
+
   Widget console(TerminalTab tab) => LayoutBuilder(builder: (context, bounds) {
         final light = settings?['theme'] == 'light' ||
             (settings?['theme'] != 'dark' &&
@@ -802,7 +805,7 @@ class _TerminalScreenState extends State<TerminalScreen>
               Expanded(
                   child: TerminalView(
                 tab.terminal,
-                key: ObjectKey(tab.terminal),
+                key: terminalKey(tab),
                 controller: tab.selection,
                 focusNode: focus,
                 theme: terminalTheme(light, cursorVisible),
@@ -849,6 +852,16 @@ class _TerminalScreenState extends State<TerminalScreen>
     final tab = current;
     return Scaffold(
       appBar: AppBar(title: const Text('Terminal'), actions: [
+        if (tab?.running == true)
+          IconButton(
+            tooltip: 'Show terminal keyboard',
+            onPressed: () {
+              final view = terminalKey(tab!).currentState;
+              view?.closeKeyboard();
+              view?.requestKeyboard();
+            },
+            icon: const Icon(Icons.keyboard_outlined),
+          ),
         IconButton(
             tooltip: 'New session',
             onPressed: settings == null || busy ? null : newSession,
