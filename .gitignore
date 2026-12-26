@@ -11,3 +11,6 @@ android/app/src/main/jniLibs/**/*.so
 android/app/src/main/assets/runtime/npm/
 runtime-checksums.txt
 android/app/src/main/assets/runtime/cloudflared/
+
+# Local device baselines and acceptance logs
+.verification/
