@@ -179,8 +179,12 @@ internal class TerminalManager(
             }
             work.execute {
                 outcome.fold({ process -> started(session, process) }, {
-                    finish(session, null, if (it.message?.startsWith("PTY_RUNTIME_UNAVAILABLE:") == true)
-                        "PTY_RUNTIME_UNAVAILABLE" else "PTY_CREATION_FAILED")
+                    val error = when {
+                        it is TerminalLaunchCancelled -> null
+                        it.message?.startsWith("PTY_RUNTIME_UNAVAILABLE:") == true -> "PTY_RUNTIME_UNAVAILABLE"
+                        else -> "PTY_CREATION_FAILED"
+                    }
+                    finish(session, null, error)
                 })
             }
         }

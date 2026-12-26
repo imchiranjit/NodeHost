@@ -9,6 +9,8 @@ import java.nio.file.Files
 internal enum class TerminalType { PROJECT_SHELL, GENERAL_SHELL, NODE_REPL, NPM_COMMAND, DIRECT_PROCESS }
 internal enum class TerminalState { CREATING, STARTING, RUNNING, CLOSING, EXITED, FAILED }
 
+internal class TerminalLaunchCancelled : IllegalStateException()
+
 internal class TerminalRuntime(private val context: Context, private val runtime: RuntimeManager) {
     private val native = File(context.applicationInfo.nativeLibraryDir)
     private val shell = File("/system/bin/sh")
@@ -30,6 +32,7 @@ internal class TerminalRuntime(private val context: Context, private val runtime
     fun start(session: TerminalSession, home: File, temp: File, profile: Map<String, String>,
               entry: String?, arguments: List<String>, projectEnvironment: Map<String, String>): Process {
         check(runCatching { verified }.getOrDefault(false)) { "PTY_RUNTIME_UNAVAILABLE: Reinstall a verified APK." }
+        if (session.stopRequested) throw TerminalLaunchCancelled()
         val cli = runtime.npm()
         val userConfig = File(temp, "npmrc").apply { check(createNewFile()) }
         val bin = File(temp, "bin").apply { check(mkdir()) }
@@ -62,6 +65,7 @@ internal class TerminalRuntime(private val context: Context, private val runtime
                 "npm_config_update_notifier" to "false", "npm_config_fetch_retries" to "1"))
             session.project?.let { put("NODEHOST_PROJECT_ID", it) }
         }
+        if (session.stopRequested) throw TerminalLaunchCancelled()
         return builder.start()
     }
 }

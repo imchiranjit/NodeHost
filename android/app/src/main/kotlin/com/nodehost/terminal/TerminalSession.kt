@@ -20,6 +20,8 @@ internal class TerminalSession(
     var observation: MonitoredProcess? = null
     var exit: Int? = null
     var error: String? = null
+    @Volatile var stopRequested = false
+        private set
     val writes = ArrayBlockingQueue<ByteArray>(24)
     val active get() = state in setOf(TerminalState.CREATING, TerminalState.STARTING, TerminalState.RUNNING, TerminalState.CLOSING)
 
@@ -55,6 +57,7 @@ internal class TerminalSession(
     }
 
     fun stopInput() {
+        stopRequested = true
         writes.clear()
         writes.offer(ByteArray(0))
     }

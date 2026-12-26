@@ -120,11 +120,45 @@ class PtyAcceptance(unittest.TestCase):
         first.send(b"printf 'FIRST_%s\\n' ready; exit 19\n")
         first.expect(b"FIRST_ready\r\n")
         first.process.wait(timeout=3)
-        if not DEVICE:
-            self.assertEqual(first.process.returncode, 19)
+        self.assertEqual(first.process.returncode, 19)
         second.send(b"printf 'SECOND_%s\\n' alive\n")
         second.expect(b"SECOND_alive\r\n")
         self.assertNotIn(b"FIRST_ready\r\n", second.output)
+
+    def test_close_hangs_up_owned_job(self):
+        terminal = self.terminal(self.shell, "-i")
+        terminal.send(b"sleep 30 & printf 'OWNED_PID_%s\\n' \"$!\"\n")
+        terminal.expect(b"OWNED_PID_")
+        terminal.expect(b"\r\n")
+        match = re.search(rb"OWNED_PID_([0-9]+)\r\n", terminal.output)
+        if match is None:
+            terminal.expect(b"\r\n")
+            match = re.search(rb"OWNED_PID_([0-9]+)\r\n", terminal.output)
+        self.assertIsNotNone(match)
+        pid = int(match[1])
+        def stat():
+            if DEVICE:
+                return subprocess.run(
+                    ["adb", "shell", "run-as", "com.nodehost", "cat", f"/proc/{pid}/stat"],
+                    capture_output=True, timeout=3,
+                ).stdout
+            path = Path(f"/proc/{pid}/stat")
+            try:
+                return path.read_bytes()
+            except FileNotFoundError:
+                return b""
+        original = stat().rsplit(b") ", 1)[-1].split()
+        self.assertGreater(len(original), 19)
+        terminal.process.stdin.close()
+        terminal.process.wait(timeout=3)
+        time_limit = time.monotonic() + 3
+        while time.monotonic() < time_limit:
+            current = stat().rsplit(b") ", 1)[-1].split()
+            if len(current) < 20 or current[19] != original[19]:
+                break
+            time.sleep(0.03)
+        else:
+            self.fail(f"Owned child {pid} survived broker shutdown")
 
     def test_exec_failure(self):
         terminal = self.terminal("/nodehost-does-not-exist")

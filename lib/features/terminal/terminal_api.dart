@@ -46,6 +46,7 @@ class TerminalTab {
   bool disposed = false;
   bool lostOutput = false;
   bool reading = false;
+  bool _clearing = false;
   bool initialized = false;
   bool streamEnded = false;
   bool ctrl = false;
@@ -106,7 +107,7 @@ class TerminalTab {
   }
 
   Future<void> pull() async {
-    if (reading || disposed || streamEnded) return;
+    if (reading || disposed || streamEnded || _clearing) return;
     reading = true;
     final epoch = attachmentEpoch;
     try {
@@ -148,9 +149,9 @@ class TerminalTab {
 
   void requestResize() {
     final size = _size;
+    _resizeTimer?.cancel();
     if (size == null || disposed || !running) return;
     if (row['columns'] == size.$1 && row['rows'] == size.$2) return;
-    _resizeTimer?.cancel();
     _resizeTimer = Timer(const Duration(milliseconds: 100), () async {
       if (disposed || !running) return;
       try {
@@ -207,18 +208,24 @@ class TerminalTab {
   }
 
   Future<void> clear() async {
-    final end = await TerminalApi.call('clearScrollback', args) as int;
-    if (disposed) return;
+    if (_clearing) return;
+    _clearing = true;
     attachmentEpoch++;
-    offset = end;
-    output.close();
-    selection.clearSelection();
-    terminal.write('\x1b[3J');
-    output = TerminalOutput(_decode);
-    lostOutput = false;
-    streamEnded = false;
-    changed();
-    unawaited(pull());
+    try {
+      final end = await TerminalApi.call('clearScrollback', args) as int;
+      if (disposed) return;
+      offset = end;
+      output.close();
+      selection.clearSelection();
+      terminal.write('\x1b[3J');
+      output = TerminalOutput(_decode);
+      lostOutput = false;
+      streamEnded = false;
+      changed();
+    } finally {
+      _clearing = false;
+      unawaited(pull());
+    }
   }
 
   void dispose() {
