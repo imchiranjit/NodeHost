@@ -57,6 +57,7 @@ internal class MonitoringSmoke(
             evidence["baselineRssBytes"] = rss
             evidence["nodeHeapUsedBytes"] = metric(baseline, "nodeHeapUsed")
             evidence["pssQuality"] = metricRow(baseline, "memoryPssBytes")["quality"]
+            evidence["pssBytes"] = metric(baseline, "memoryPssBytes")
             evidence["healthResponseMs"] = metric(baseline, "healthResponseMs")
             val device = map(monitor("device.snapshot"))
             evidence["batteryPercent"] = metric(device, "batteryPercent")

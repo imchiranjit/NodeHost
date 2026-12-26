@@ -33,6 +33,7 @@ class TunnelManager(
         var url: String?,
         var metricsPort: Int? = null,
         var connectorId: String? = null,
+        var protocol: String? = null,
         var connectedAtLeastOnce: Boolean = false,
         var disconnectedAt: Long? = null,
         var readinessPending: Boolean = false,
@@ -91,14 +92,15 @@ class TunnelManager(
         logs.append(dir, "[NodeHost] Starting connector")
         readers.execute {
             runCatching {
-                logs.collect(process.inputStream, dir, config.mode == "named", session.observed::accept) { message ->
+                logs.collect(process.inputStream, dir, config.mode == "named", session.observed::accept) { message, protocol ->
                     val metrics = metricsLine.matchEntire(message)?.groupValues?.get(1)?.toIntOrNull()
                     val connector = connectorLine.matchEntire(message)?.groupValues?.get(1)
                     val url = if (config.mode == "quick") TunnelConfig.quickUrl(message) else null
-                    if (metrics != null || connector != null || url != null) work.execute {
+                    if (metrics != null || connector != null || url != null || protocol != null) work.execute {
                         if (sessions[id]?.generation == session.generation && !session.stopping) {
                             if (metrics != null && metrics in 1..65535) session.metricsPort = metrics
                             if (connector != null) session.connectorId = connector
+                            if (protocol != null) session.protocol = protocol
                             if (url != null && session.url == null) {
                                 session.url = url
                                 publish(id, states.getValue(id).copy(publicUrl = url))
@@ -141,7 +143,8 @@ class TunnelManager(
 
     internal fun monitoringTargets() = sessions.mapNotNull { (id, session) ->
         if (!session.process.isAlive) null else ProcessTarget(session.observed, id, phase(id).name,
-            tunnelPort = session.metricsPort, connectorId = session.connectorId, reconnects = session.connectionEpoch)
+            tunnelPort = session.metricsPort, connectorId = session.connectorId, reconnects = session.connectionEpoch,
+            tunnelProtocol = session.protocol)
     }
 
     fun activeCount() = sessions.size

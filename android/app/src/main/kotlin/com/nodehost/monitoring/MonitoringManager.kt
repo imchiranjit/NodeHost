@@ -91,7 +91,7 @@ internal class MonitoringManager(
 
     private fun defaultPolicy() = runCatching {
         ResourcePolicy.parse(JSONObject(preferences.getString("defaultPolicy", "{}")!!).toMap())
-            .copy(enabled = false, nodeHeapLimitMiB = null, onExcessiveMemory = PolicyAction.NOTIFY, onExcessiveCpu = PolicyAction.NOTIFY)
+            .copy(enabled = false, nodeHeapLimitMiB = null)
     }.getOrDefault(ResourcePolicy())
 
     fun invalidateStorage() { storageInvalidated = System.currentTimeMillis() }
@@ -150,7 +150,11 @@ internal class MonitoringManager(
             } else cached.second.mapValues { (_, metric) ->
                 if (metric.value == null) metric else metric.copy(quality = "STALE", reason = "LOW_FREQUENCY_SAMPLE")
             }
-            reading.copy(metrics = reading.metrics + metrics)
+            val protocol = target.tunnelProtocol
+            reading.copy(metrics = reading.metrics + metrics + ("tunnelProtocol" to Metric(
+                protocol, "state", "CLOUDFLARED_CONNECTOR_STATE",
+                if (protocol == null) "UNAVAILABLE" else if (target.state == "CONNECTED") "SELF_REPORTED" else "STALE",
+            )))
         }.filter { it.target.owned.process.isAlive }
         val network = device.network(start)
         val refreshedDevice = if (start - deviceAt >= 15_000 || deviceAt == 0L) device.device() else null

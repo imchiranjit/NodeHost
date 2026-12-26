@@ -67,6 +67,7 @@ const metricLabels = {
   'tunnelRequestErrors': 'Connector proxy errors',
   'tunnelInFlight': 'Connector in-flight requests',
   'tunnelReconnectEpisodes': 'Observed reconnect episodes',
+  'tunnelProtocol': 'Connector transport protocol',
   'tunnelBandwidth': 'Per-tunnel bandwidth',
 };
 

@@ -147,6 +147,7 @@ internal data class ProcessTarget(
     val owned: MonitoredProcess, val name: String, val state: String,
     val healthMs: Long? = null, val healthAgeMs: Long? = null,
     val tunnelPort: Int? = null, val connectorId: String? = null, val reconnects: Long? = null,
+    val tunnelProtocol: String? = null,
 )
 
 internal data class ProcessReading(

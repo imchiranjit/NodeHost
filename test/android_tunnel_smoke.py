@@ -75,6 +75,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--authorize-fixtures", action="store_true", required=True)
     parser.add_argument("--network-cycle", action="store_true", help="Temporarily turn off phone Wi-Fi and mobile data over USB ADB")
+    parser.add_argument("--check-monitoring", action="store_true", help="Verify connector metrics and origin-only public routing")
     args = parser.parse_args()
     if args.network_cycle:
         assert shell("settings", "get", "global", "airplane_mode_on") == "0"
@@ -87,12 +88,31 @@ def main():
     command = ["adb", "shell", "am", "instrument", "-w", "-r", "-e", "public", "authorized-fixtures"]
     if args.network_cycle:
         command += ["-e", "network", "authorized"]
+    if args.check_monitoring:
+        command += ["-e", "monitoring", "verified"]
     command += ["com.nodehost.test/com.nodehost.TunnelSmoke"]
     with tempfile.TemporaryFile(mode="w+") as output, subprocess.Popen(
         command, stdout=output, stderr=subprocess.STDOUT, text=True
     ) as device_test:
         try:
-            verify(wait_for(device_test, "public", 240))
+            public = wait_for(device_test, "public", 240)
+            verify(public)
+            if args.check_monitoring:
+                measured = wait_for(device_test, "connector_metrics_measured", 10)
+                assert len(measured) == 2 and all(count > 0 for count in measured.values()), measured
+                print(f"Loopback connector metrics: {list(measured.values())} registered connections", flush=True)
+                for name in ("basic", "express"):
+                    response = subprocess.check_output([
+                        "curl", "--silent", "--show-error", "--max-time", "10", "--write-out", "\n%{http_code}",
+                        public[name + "Url"] + "/metrics",
+                    ], text=True)
+                    body, _, code = response.rpartition("\n")
+                    if name == "basic":
+                        origin = json.loads(body)
+                        assert code == "200" and origin["pid"] == public[name + "Pid"] and origin["ok"] is True
+                    else:
+                        assert code == "404" and "Cannot GET /metrics" in body, code
+                print("Public /metrics requests resolved to the fixture origins", flush=True)
             ack("public")
             if args.network_cycle:
                 wait_for(device_test, "ready_for_network_loss", 10)

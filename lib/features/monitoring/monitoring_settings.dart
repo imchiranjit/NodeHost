@@ -233,7 +233,7 @@ class _MonitoringSettingsState extends State<MonitoringSettings> {
                   300),
               choice('cpuNormalization', 'Displayed CPU basis', normalization),
               toggle('telemetry', 'Cooperative Node.js telemetry',
-                  'Enable V8 heap and event loop readings on the next direct Node.js launch.'),
+                  'Enable V8 heap and event loop readings on the next compatible Node.js launch.'),
               toggle('history', 'Persist monitoring history'),
               field('retentionDays', 'Long-range retention (days)', 1, 7),
               field('maximumRows', 'Maximum retained metric rows', 3000, 90000),
