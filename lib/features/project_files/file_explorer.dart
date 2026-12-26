@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/ui.dart';
 import '../../platform.dart';
+import '../terminal/terminal_screen.dart';
 import '../code_editor/editor_screen.dart';
 import '../package_manager/package_manager_screen.dart';
 import 'file_dialogs.dart';
@@ -377,6 +378,15 @@ class _FileExplorerState extends State<FileExplorer> {
 
   Future<void> entryAction(FileEntry entry, String action) async {
     switch (action) {
+      case 'terminalHere':
+        await openTerminal(context,
+            project: project, type: 'PROJECT_SHELL', directory: entry.path);
+      case 'terminalRun':
+        await openTerminal(context,
+            project: project,
+            type: 'DIRECT_PROCESS',
+            directory: directory,
+            entrypoint: entry.path);
       case 'select':
         select(entry);
       case 'rename':
@@ -428,6 +438,12 @@ class _FileExplorerState extends State<FileExplorer> {
   }
 
   List<PopupMenuEntry<String>> actions(FileEntry entry) => [
+        if (entry.directory && entry.type != 'link')
+          const PopupMenuItem(
+              value: 'terminalHere', child: Text('Open Terminal Here')),
+        if (!entry.directory && entry.type == 'file' && isNodeEntry(entry.path))
+          const PopupMenuItem(
+              value: 'terminalRun', child: Text('Run with Node.js')),
         const PopupMenuItem(value: 'select', child: Text('Select')),
         const PopupMenuItem(value: 'properties', child: Text('Properties')),
         const PopupMenuItem(value: 'path', child: Text('Copy relative path')),
@@ -511,6 +527,14 @@ class _FileExplorerState extends State<FileExplorer> {
 
   Future<void> overflow(String item) async {
     switch (item) {
+      case 'terminalProject':
+        await openTerminal(context, project: project, type: 'PROJECT_SHELL');
+      case 'terminalHere':
+        await openTerminal(context,
+            project: project, type: 'PROJECT_SHELL', directory: directory);
+      case 'terminalRepl':
+        await openTerminal(context,
+            project: project, type: 'NODE_REPL', directory: directory);
       case 'import':
         await import();
       case 'export':
@@ -599,6 +623,15 @@ class _FileExplorerState extends State<FileExplorer> {
             tooltip: 'File manager actions',
             onSelected: overflow,
             itemBuilder: (_) => [
+              const PopupMenuItem(
+                  value: 'terminalHere', child: Text('Open Terminal Here')),
+              if (directory.isNotEmpty)
+                const PopupMenuItem(
+                    value: 'terminalProject',
+                    child: Text('Open Project Terminal')),
+              const PopupMenuItem(
+                  value: 'terminalRepl', child: Text('Open Node REPL')),
+              const PopupMenuDivider(),
               const PopupMenuItem(value: 'import', child: Text('Import')),
               const PopupMenuItem(
                   value: 'export', child: Text('Export project source')),

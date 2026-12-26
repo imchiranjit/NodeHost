@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/ui.dart';
 import '../../platform.dart';
+import '../terminal/terminal_screen.dart';
 import '../code_editor/editor_screen.dart';
 import 'package_api.dart';
 
@@ -91,6 +92,36 @@ class _PackageManagerState extends State<PackageManagerScreen> {
     final workspace = inventory?['workspaces'] == true;
     return Scaffold(
       appBar: AppBar(title: const Text('Package manager'), actions: [
+        PopupMenuButton<String>(
+          tooltip: 'npm terminal actions',
+          onSelected: (value) async {
+            if (value == 'shell') {
+              await openTerminal(context,
+                  project: widget.project, type: 'PROJECT_SHELL');
+            } else if (value == 'run') {
+              await chooseTerminalNpm(context, widget.project);
+            } else {
+              await openTerminal(context,
+                  project: widget.project,
+                  type: 'NPM_COMMAND',
+                  arguments: [value]);
+            }
+            if (mounted) await refresh();
+          },
+          itemBuilder: (_) => [
+            const PopupMenuItem(
+                value: 'shell', child: Text('Open project shell')),
+            const PopupMenuItem(value: 'run', child: Text('Run npm script')),
+            const PopupMenuItem(value: 'ls', child: Text('Run npm ls')),
+            if (!workspace) ...[
+              const PopupMenuItem(
+                  value: 'install', child: Text('Run npm install in terminal')),
+              const PopupMenuItem(
+                  value: 'ci', child: Text('Run npm ci in terminal')),
+            ],
+          ],
+          icon: const Icon(Icons.terminal),
+        ),
         IconButton(
             onPressed: refresh,
             tooltip: 'Refresh package manager',

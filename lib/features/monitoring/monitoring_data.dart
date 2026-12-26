@@ -75,6 +75,7 @@ const roles = {
   'NODE_SERVER': 'Node.js server',
   'NPM_SCRIPT': 'npm script',
   'NPM_INSTALL': 'npm job',
+  'INTERACTIVE_TERMINAL': 'Interactive terminal',
   'CLOUDFLARED': 'Cloudflare connector',
 };
 

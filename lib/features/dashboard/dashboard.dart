@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/ui.dart';
 import '../../platform.dart';
+import '../terminal/terminal_screen.dart';
 import '../monitoring/monitoring_screen.dart';
 import '../project_settings/launch_screen.dart';
 import '../server_details/server_details.dart';
@@ -218,6 +219,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       appBar: AppBar(
         title: Text(selecting ? '${selected.length} selected' : 'NodeHost'),
         actions: [
+          if (!selecting)
+            IconButton(
+              tooltip: 'Terminal',
+              icon: const Icon(Icons.terminal),
+              onPressed: () => openTerminal(context),
+            ),
           if (!selecting)
             IconButton(
               tooltip: 'Monitoring',
