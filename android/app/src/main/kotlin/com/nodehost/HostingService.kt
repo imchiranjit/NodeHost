@@ -16,7 +16,7 @@ class HostingService : Service() {
     private val manager by lazy { Manager.get(this) }
     private val main = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
-    private var lastCounts: Triple<Int, Int, Int>? = null
+    private var lastCounts: Manager.HostingStatus? = null
     private var idleSince = 0L
     private var destroyed = false
     private var latestStartId = 0
@@ -27,10 +27,11 @@ class HostingService : Service() {
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "NodeHost servers", NotificationManager.IMPORTANCE_LOW))
         latestStartId = startId
-        val counts = lastCounts ?: Triple(0, 0, 0)
-        startForeground(NOTIFICATION, notification(counts.first, counts.second, counts.third))
+        val counts = lastCounts ?: Manager.HostingStatus(0, 0, 0, 0, 0)
+        startForeground(NOTIFICATION, notification(counts))
         idleSince = 0
         when (intent?.action) {
+            "STOP_TERMINALS" -> manager.work.execute { manager.terminal.closeAll() }
             "STOP_ALL" -> manager.work.execute { manager.stopAll() }
             "RESTORE_BOOT" -> manager.work.execute {
                 runCatching { manager.startBulk(BulkOperations.Action.RESTORE) }
@@ -47,14 +48,13 @@ class HostingService : Service() {
     private fun reconcile() {
         val startId = latestStartId
         manager.work.execute {
-            val (servers, tunnels, npmJobs, active) = manager.hostingStatus()
-            val keepAwake = servers > 0 && manager.settings.read().wakeLock
+            val counts = manager.hostingStatus()
+            val keepAwake = counts.servers > 0 && manager.settings.read().wakeLock
             main.post status@{
                 if (destroyed || startId != latestStartId) return@status
-                val counts = Triple(servers, tunnels, npmJobs)
                 if (lastCounts != counts) {
                     lastCounts = counts
-                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(servers, tunnels, npmJobs))
+                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(counts))
                 }
                 if (keepAwake && wakeLock == null) {
                     wakeLock = getSystemService(PowerManager::class.java)
@@ -64,7 +64,7 @@ class HostingService : Service() {
                         }
                 } else if (!keepAwake) releaseWakeLock()
                 val now = SystemClock.elapsedRealtime()
-                if (active == 0 && tunnels == 0) {
+                if (counts.active == 0 && counts.tunnels == 0) {
                     if (idleSince == 0L) idleSince = now
                     if (now - idleSince >= 5000) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -77,13 +77,18 @@ class HostingService : Service() {
         }
     }
 
-    private fun notification(servers: Int, tunnels: Int, npmJobs: Int): Notification {
+    private fun notification(counts: Manager.HostingStatus): Notification {
         val stop = PendingIntent.getService(this, 1, Intent(this, HostingService::class.java).setAction("STOP_ALL"), PendingIntent.FLAG_IMMUTABLE)
+        val stopTerminals = PendingIntent.getService(this, 3, Intent(this, HostingService::class.java)
+            .setAction("STOP_TERMINALS"), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("NodeHost hosting").setContentText("$servers servers · $tunnels tunnels · $npmJobs npm jobs")
+            .setContentTitle("NodeHost hosting").setContentText("${counts.servers} servers · ${counts.tunnels} tunnels · ${counts.npmJobs} npm jobs · ${counts.terminals} terminals")
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
-            .addAction(Notification.Action.Builder(null, "Stop all", stop).build()).build()
+            .addAction(Notification.Action.Builder(null, "Stop all", stop).build())
+            .apply {
+                if (counts.terminals > 0) addAction(Notification.Action.Builder(null, "Stop terminals", stopTerminals).build())
+            }.build()
     }
 
     private fun releaseWakeLock() {

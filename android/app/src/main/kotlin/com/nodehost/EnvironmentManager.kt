@@ -155,6 +155,11 @@ class EnvironmentManager(private val store: Store) {
     fun load(project: String): Map<String, String> = dao.variables(profile(project, null).id)
         .associate { it.name to EnvironmentSecrets.decode(it) }
 
+    fun loadNamed(project: String): Pair<String, Map<String, String>> {
+        val active = profile(project, null)
+        return active.name to dao.variables(active.id).associate { it.name to EnvironmentSecrets.decode(it) }
+    }
+
     fun saveLegacy(project: String, legacy: JSONObject?) {
         if (legacy == null || legacy.length() == 0) return
         save(profile(project, null).id, legacy.keys().asSequence().associateWith(legacy::getString), true)

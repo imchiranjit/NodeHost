@@ -10,8 +10,15 @@ with ZipFile(sys.argv[1]) as apk:
     assert apk.testzip() is None, "ZIP CRC verification failed"
     manifest = json.loads(apk.read("assets/nodehost-runtime.json"))
     assert manifest["format"] == 1
+    expected_files = manifest["files"]
+    if "assets/nodehost-terminal.json" in apk.namelist():
+        terminal = json.loads(apk.read("assets/nodehost-terminal.json"))
+        assert terminal["format"] == 1
+        assert set(terminal["files"]) == {"native/libnh_pty.so", "native/libnh_npm.so"}
+        assert not (expected_files.keys() & terminal["files"].keys())
+        expected_files = {**expected_files, **terminal["files"]}
     manifest_paths = {}
-    for relative, expected in manifest["files"].items():
+    for relative, expected in expected_files.items():
         category, path = relative.split("/", 1)
         entry = ("assets/" if category == "asset" else "lib/arm64-v8a/") + path
         actual = hashlib.sha256(apk.read(entry)).hexdigest()

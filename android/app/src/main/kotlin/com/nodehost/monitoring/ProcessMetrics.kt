@@ -89,7 +89,7 @@ internal object ProcReader {
             ?.let { it.size == 2 && it.all { uid -> uid == AndroidProcess.myUid() } } == true
 }
 
-internal enum class ProcessRole { NODE_SERVER, NPM_INSTALL, NPM_SCRIPT, CLOUDFLARED, NATIVE_LAUNCHER }
+internal enum class ProcessRole { NODE_SERVER, NPM_INSTALL, NPM_SCRIPT, CLOUDFLARED, NATIVE_LAUNCHER, INTERACTIVE_TERMINAL }
 
 internal data class ProcessIdentity(val launcher: ProcStat, val child: ProcStat) {
     fun matches(parent: ProcStat, current: ProcStat): Boolean =

@@ -28,7 +28,7 @@ android {
         ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
     }
     packaging {
-        jniLibs { useLegacyPackaging = true; keepDebugSymbols += ["**/libnode_exec.so", "**/libnh_launch.so", "**/libcloudflared_exec.so", "**/libnh_pty.so"] }
+        jniLibs { useLegacyPackaging = true; keepDebugSymbols += ["**/libnode_exec.so", "**/libnh_launch.so", "**/libcloudflared_exec.so", "**/libnh_pty.so", "**/libnh_npm.so"] }
     }
 }
 dependencies {
@@ -50,6 +50,9 @@ abstract class GenerateRuntimeManifest extends DefaultTask {
     @Internal
     abstract DirectoryProperty getAssetRoot()
 
+    @Input
+    abstract Property<String> getManifestName()
+
     @OutputDirectory
     abstract DirectoryProperty getOutputDirectory()
 
@@ -69,18 +72,54 @@ abstract class GenerateRuntimeManifest extends DefaultTask {
             rows["asset/" + assetRoot.get().asFile.toPath().relativize(file.toPath()).toString()] = digest(file)
         }
         nativeInputs.each { file -> rows["native/" + file.name] = digest(file) }
-        def output = outputDirectory.file("nodehost-runtime.json").get().asFile
+        def output = outputDirectory.file(manifestName.get()).get().asFile
         output.parentFile.mkdirs()
         output.text = groovy.json.JsonOutput.toJson([format: 1, files: new TreeMap(rows)])
     }
 }
 
+abstract class CompileTerminalNative extends DefaultTask {
+    @InputFiles @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getSources()
+    @InputDirectory @PathSensitive(PathSensitivity.NONE)
+    abstract DirectoryProperty getNdk()
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+    @Inject
+    abstract org.gradle.process.ExecOperations getProcesses()
+
+    @TaskAction
+    void compile() {
+        processes.exec {
+            environment("ANDROID_NDK_HOME", ndk.get().asFile.absolutePath)
+            commandLine("bash", sources.files.find { it.name == "prepare_terminal.sh" },
+                outputDirectory.dir("arm64-v8a").get().asFile)
+        }
+    }
+}
+
+def terminalNative = tasks.register("compileTerminalNative", CompileTerminalNative) {
+    def root = rootProject.projectDir.parentFile
+    sources.from(fileTree(new File(root, "native/terminal")), new File(root, "scripts/prepare_terminal.sh"))
+    ndk.set(new File(android.sdkDirectory, "ndk/28.2.13676358"))
+    outputDirectory.set(layout.buildDirectory.dir("generated/terminalNative"))
+}
+
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.sources.jniLibs.addGeneratedSourceDirectory(terminalNative, { it.outputDirectory })
     def manifest = tasks.register("generate${variant.name.capitalize()}RuntimeManifest", GenerateRuntimeManifest) {
         assetRoot.set(layout.projectDirectory.dir("src/main/assets"))
         assetInputs.from(fileTree("src/main/assets/runtime") { exclude "**/.*", "**/CVS/**", "**/*~" })
         nativeInputs.from(fileTree("src/main/jniLibs/arm64-v8a") { include "*.so" })
+        manifestName.set("nodehost-runtime.json")
         outputDirectory.set(layout.buildDirectory.dir("generated/nodehostRuntime/${variant.name}"))
     }
     variant.sources.assets.addGeneratedSourceDirectory(manifest, { it.outputDirectory })
+    def terminalManifest = tasks.register("generate${variant.name.capitalize()}TerminalManifest", GenerateRuntimeManifest) {
+        dependsOn(terminalNative)
+        nativeInputs.from(fileTree(layout.buildDirectory.dir("generated/terminalNative/arm64-v8a")) { include "*.so" })
+        manifestName.set("nodehost-terminal.json")
+        outputDirectory.set(layout.buildDirectory.dir("generated/nodehostTerminal/${variant.name}"))
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(terminalManifest, { it.outputDirectory })
 }

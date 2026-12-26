@@ -1,5 +1,6 @@
 // NodeHost PTY broker. stdin carries frames; stdout carries raw terminal bytes.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -7,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -55,11 +57,41 @@ static void spawn_child(int master, int slave, int report, char **command, const
     _exit(127);
 }
 
+// Orphaned job-control children can be adopted by this single-session helper.
+static int kill_adopted(pid_t session) {
+    DIR *proc = opendir("/proc");
+    if (!proc) return 0;
+    struct dirent *entry;
+    int found = 0;
+    while ((entry = readdir(proc))) {
+        char *end;
+        long pid = strtol(entry->d_name, &end, 10);
+        if (*end || pid <= 1 || pid > INT32_MAX || pid == session) continue;
+        char path[64], stat[1024];
+        snprintf(path, sizeof(path), "/proc/%ld/stat", pid);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t count = read(fd, stat, sizeof(stat) - 1);
+        close(fd);
+        if (count <= 0) continue;
+        stat[count] = 0;
+        char *last = strrchr(stat, ')');
+        long parent, group, sid;
+        if (!last || sscanf(last + 1, " %*c %ld %ld %ld", &parent, &group, &sid) != 3 ||
+            parent != getpid() || sid != session) continue;
+        // A direct child stays reserved until we reap it, even if it exits here.
+        kill((pid_t)pid, SIGKILL);
+        found = 1;
+    }
+    closedir(proc);
+    return found;
+}
+
 static int relay(int master, pid_t child, const sigset_t *mask) {
     unsigned char input[4099], output[32768];
     size_t received = 0, frame = 3, sent = 3, out_pos = 0, out_end = 0;
     int eof = 0, exited = 0, failed = 0;
-    int64_t deadline = 0;
+    int64_t deadline = 0, input_deadline = 0;
     while (!stopping) {
         siginfo_t info = {0};
         if (!exited && waitid(P_PID, child, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == child) {
@@ -69,7 +101,22 @@ static int relay(int master, pid_t child, const sigset_t *mask) {
             kill(-child, SIGKILL);
         }
         if (exited && ((eof && out_pos == out_end) || now_ms() >= deadline)) break;
+        // Reap adopted children during a live shell while keeping the session leader reserved.
+        int reaped_adoptees = 0;
+        if (!exited) {
+            for (; reaped_adoptees < 32; ++reaped_adoptees) {
+                info.si_pid = 0;
+                if (waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT) < 0 ||
+                    !info.si_pid || info.si_pid == child) break;
+                if (waitpid(info.si_pid, NULL, WNOHANG) < 0) break;
+            }
+            if (info.si_pid == child) continue;
+        }
         int writing = received == frame && frame > 3;
+        if (writing && input_deadline && now_ms() >= input_deadline) {
+            failed = 1;
+            break;
+        }
         struct pollfd fds[] = {
             {STDIN_FILENO, exited ? 0 : (writing ? 0 : POLLIN), 0},
             {master, (short)((!eof && out_pos == out_end ? POLLIN : 0) |
@@ -78,7 +125,7 @@ static int relay(int master, pid_t child, const sigset_t *mask) {
         };
         if (eof && !writing) fds[1].fd = -1;
         struct timespec timeout = {0, 100000000};
-        int ready = ppoll(fds, 3, exited ? &timeout : NULL, mask);
+        int ready = ppoll(fds, 3, exited || writing || reaped_adoptees == 32 ? &timeout : NULL, mask);
         if (ready < 0) {
             if (errno == EINTR) continue;
             failed = 1;
@@ -106,14 +153,21 @@ static int relay(int master, pid_t child, const sigset_t *mask) {
                 unsigned columns = number(input + 3), rows = number(input + 5);
                 if (columns < 2 || columns > 500 || rows < 2 || rows > 500) { failed = 1; break; }
                 struct winsize size = {.ws_col = columns, .ws_row = rows};
-                if (ioctl(master, TIOCSWINSZ, &size) < 0) { failed = 1; break; }
+                if (ioctl(master, TIOCSWINSZ, &size) < 0) {
+                    dprintf(2, "PTY_RESIZE_FAILED\n");
+                    failed = 1;
+                    break;
+                }
+                dprintf(2, "PTY_SIZE %u %u\n", columns, rows);
                 sent = frame;
             } else if (fds[1].revents & POLLOUT) {
                 ssize_t n = write(master, input + sent, frame - sent);
                 if (n < 0 && !would_block()) { failed = 1; break; }
                 if (n > 0) sent += (size_t)n;
             }
-            if (sent == frame) { received = 0; frame = sent = 3; }
+            if (sent == frame) {
+                received = 0; frame = sent = 3; input_deadline = 0;
+            } else if (!input_deadline) input_deadline = now_ms() + 1500;
         }
         if (out_pos < out_end && fds[2].revents & POLLOUT) {
             ssize_t n = write(1, output + out_pos, out_end - out_pos);
@@ -142,10 +196,22 @@ static int relay(int master, pid_t child, const sigset_t *mask) {
         // Also covers a setup failure before setsid.
         kill(child, SIGKILL);
     }
+    siginfo_t gone = {0};
+    while (waitid(P_PID, child, &gone, WEXITED | WNOWAIT) < 0 && errno == EINTR) {}
+    // Keep the session ID reserved throughout cleanup.
+    const struct timespec settle = {0, 15000000};
+    for (int round = 0; round < 8; ++round) {
+        if (!kill_adopted(child)) break;
+        nanosleep(&settle, NULL);
+    }
     int status;
     pid_t reaped;
     do { reaped = waitpid(child, &status, 0); } while (reaped < 0 && errno == EINTR);
-    if (reaped != child || failed) return 74;
+    while (waitpid(-1, NULL, WNOHANG) > 0) {}
+    if (reaped != child || failed) {
+        dprintf(2, "PTY_RELAY_FAILED\n");
+        return 74;
+    }
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
@@ -169,6 +235,7 @@ int main(int argc, char **argv) {
     sigaddset(&blocked, SIGHUP);
     sigprocmask(SIG_BLOCK, &blocked, &original);
     if (parent <= 1 || prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != parent) return 70;
+    (void)prctl(PR_SET_CHILD_SUBREAPER, 1);
 
     int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
     char path[128];
@@ -177,7 +244,7 @@ int main(int argc, char **argv) {
     if (master < 0 || grantpt(master) < 0 || unlockpt(master) < 0 ||
         ptsname_r(master, path, sizeof(path)) != 0 ||
         (slave = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC)) < 0 ||
-        ioctl(slave, TIOCSWINSZ, &size) < 0 || nonblock(0) < 0 || nonblock(1) < 0 ||
+        ioctl(slave, TIOCSWINSZ, &size) < 0 || nonblock(0) < 0 || nonblock(1) < 0 || nonblock(2) < 0 ||
         pipe2(report, O_CLOEXEC) < 0) {
         dprintf(2, "PTY_CREATION_FAILED %d\n", errno);
         return 71;
@@ -209,7 +276,6 @@ int main(int argc, char **argv) {
         while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
         return 127;
     }
-    dprintf(2, "PTY_READY %ld\n", (long)child);
-    close(2);
+    dprintf(2, "PTY_READY %ld %ld\n", (long)getpid(), (long)child);
     return relay(master, child, &original);
 }
