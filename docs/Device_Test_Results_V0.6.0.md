@@ -1,6 +1,6 @@
 # NodeHost 0.6.0 physical-device acceptance
 
-Testing used a Xiaomi 2201116PI, Android 13/API 33, ARM64, with 4 KiB kernel pages. The release workflow uses a debug-signed ARM64 APK installed by USB with adb install -r. Resource tests used disposable projects.
+Testing on 26 December 2026 used a Xiaomi 2201116PI, Android 13/API 33, ARM64, with 4 KiB kernel pages. The release workflow uses a debug-signed ARM64 APK installed by USB with adb install -r. Resource tests used disposable projects.
 
 ## Data preservation
 
@@ -31,7 +31,7 @@ Android Documents exported five measured CPU-history rows in CSV and eight in JS
 
 The focused connector test observed cloudflared 2026.12.2 with one registered QUIC connection and real zero-valued request, error and in-flight measurements in the idle sampling window. Per-tunnel bandwidth remained unavailable. The connector closed with the supervised fixture.
 
-The full Quick Tunnel regression passed on the same physical device earlier in this release cycle. The CommonJS, ESM and Express origins served locally, legacy npm install and npm ci passed, initial and replacement public HTTPS endpoints matched the disposable origins, and stopped endpoints returned HTTP 502. One later release rerun timed out while waiting for public verification of one of two registered connectors. The focused final connector test measured the loopback endpoint and did not independently verify its public /metrics probe. The configured metrics bind remains loopback-only and the public origin targets the configured project port.
+The full Quick Tunnel regression passed on the same physical device earlier in this release cycle. The CommonJS, ESM and Express origins served locally, legacy npm install and npm ci passed, initial and replacement public HTTPS endpoints matched the disposable origins, and stopped endpoints returned HTTP 502. A release rerun timed out while waiting for public verification of one of two registered connectors. On the final retry, both connectors received an HTTP client deadline while requesting Quick Tunnel provisioning. CommonJS, ESM and Express started locally and legacy npm install and npm ci completed again. The focused final connector test measured the loopback endpoint and did not independently verify its public /metrics probe. The configured metrics bind remains loopback-only and the public origin targets the configured project port.
 
 ## Runtime and build verification
 
@@ -45,7 +45,7 @@ The ARM64 debug APK is build/app/outputs/flutter-apk/app-debug.apk. Android repo
 | Launcher, pre-upgrade | 7c020b87f1b14a33ae8b2ffbb9c8f4636026a108f36f06c36d7162e40a812fd4 |
 | Launcher, v0.6.0 | d27bb1f5033567a26a3463c27ef1295f1a5aae03d35f1025444a1babd565b2ae |
 
-Only the launcher changed among the three staged native runtime executables. The NDK rebuild adds the requested launch and child PID diagnostic records required by the Android API's process identity constraints. Existing process-group shutdown and variant-specific launch behavior passed host and physical supervisor tests. The cooperative preload is covered by the APK manifest and content-addressed on extraction.
+Only the launcher changed among the three staged native runtime executables. The NDK rebuild adds the requested launch and child PID diagnostic records required by the Android API's process identity constraints. Existing process-group shutdown and variant-specific launch behavior passed host and physical supervisor tests. The cooperative preload is covered by the APK manifest and content-addressed on extraction. Its SHA-256 is 18879e38d4a079dbc8e00768ef446d0ee38a2497abd040e80a45caef33a730e2.
 
 ## Regression suites
 
@@ -53,7 +53,7 @@ Only the launcher changed among the three staged native runtime executables. The
 - All 12 Kotlin tests, both npm host adapter tests, both launcher tests, and the host independent-server smoke test passed.
 - Final Android instrumentation passed the supervisor and file/editor suites. The file fixture's 1,201-entry directory returned its first page in 120 ms and the bounded 250 KiB text search completed in 363 ms.
 - The isolated Android Room test passed expiration for all three tiers and confirmed that clearing resource metrics preserves a project and alert record.
-- The package suite passed request validation and workspace policy checks. One attempt reached registry discovery and encrypted-credential checks, then failed verification after a public optional dependency install. Another attempt failed while reading a public HTTPS registry response. Those attempts did not complete the full graphical package regression.
+- Package retries passed request validation, workspace policy, real registry discovery, scoped and optional installs, dependency tree and explain, updates, cached offline installation, public audit, cache checks and manifest recovery. The final retry reached the online clean install after clearing the cache and received npm EIDLETIMEOUT for registry.npmjs.org:443. An earlier attempt also reported an unreadable public HTTPS registry response. The full package suite remains incomplete on this release device.
 
 ## Remaining interoperability verification
 
