@@ -28,7 +28,7 @@ android {
         ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
     }
     packaging {
-        jniLibs { useLegacyPackaging = true; keepDebugSymbols += ["**/libnode_exec.so", "**/libnh_launch.so", "**/libcloudflared_exec.so"] }
+        jniLibs { useLegacyPackaging = true; keepDebugSymbols += ["**/libnode_exec.so", "**/libnh_launch.so", "**/libcloudflared_exec.so", "**/libnh_pty.so"] }
     }
 }
 dependencies {
