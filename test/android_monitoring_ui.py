@@ -103,6 +103,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", type=Path, default=Path(".verification"))
     parser.add_argument("--fixture-id", help="Reuse a previously created monitoring UI fixture")
+    parser.add_argument("--background-only", action="store_true", help="Skip export and Activity recreation checks")
     args = parser.parse_args()
     fixture_id = None
     forward = None
@@ -143,28 +144,32 @@ def main():
         app_pid = shell("pidof", PACKAGE)
         press("Monitor")
         wait("Process PID not displayed", lambda: visible(str(first_pid)), 30)
-        with (args.evidence / "monitoring-project.png").open("wb") as screenshot:
-            subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True)
-        press("History")
-        time.sleep(4)
-        save_export("CSV")
-        save_export("JSON")
-        shell("am", "start", "-W", "-f", "0x10008000", "-n", ACTIVITY)
-        wait("Activity did not recreate", lambda: activity_identity() not in (None, original_activity))
-        assert shell("pidof", PACKAGE) == app_pid and pid() == first_pid
-        open_monitor()
-        print("Recreated Activity displayed the same managed PID", flush=True)
+        if not args.background_only:
+            with (args.evidence / "monitoring-project.png").open("wb") as screenshot:
+                subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True)
+            press("History")
+            time.sleep(4)
+            save_export("CSV")
+            save_export("JSON")
+            shell("am", "start", "-W", "-f", "0x10008000", "-n", ACTIVITY)
+            wait("Activity did not recreate", lambda: activity_identity() not in (None, original_activity))
+            assert shell("pidof", PACKAGE) == app_pid and pid() == first_pid
+            open_monitor()
+            print("Recreated Activity displayed the same managed PID", flush=True)
 
         shell("input", "keyevent", "KEYCODE_HOME")
         shell("input", "keyevent", "KEYCODE_SLEEP")
 
-        def asleep():
-            return "mWakefulness=Asleep" in shell("dumpsys", "power")
+        def display_off():
+            power = shell("dumpsys", "power")
+            return ("Display Power: state=OFF" in power or
+                    ("mWakefulness=Asleep" in power and "mHalInteractiveModeEnabled=false" in power))
 
-        wait("Device stayed awake", asleep)
+        wait("Device stayed interactive", display_off)
         for _ in range(3):
             time.sleep(10)
-            assert asleep() and pid() == first_pid
+            assert display_off(), "The display woke during the observation window"
+            assert pid() == first_pid, "The disposable process PID changed during short screen-off hosting"
         print("Same disposable origin served requests during 30 seconds of screen-off hosting", flush=True)
     finally:
         shell("input", "keyevent", "KEYCODE_WAKEUP", check=False)

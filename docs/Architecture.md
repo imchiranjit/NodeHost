@@ -1,6 +1,6 @@
 # NodeHost — Android Node.js Hosting Platform
 
-See the [package manager architecture](V0.5.0_Architecture.md) and [file manager and editor architecture](V0.4.0_Architecture.md) for the current feature boundaries.
+See the [resource monitoring architecture](V0.6.0_Architecture.md), [package manager architecture](V0.5.0_Architecture.md) and [file manager and editor architecture](V0.4.0_Architecture.md) for the current feature boundaries.
 
 **Original engineering specification and historical design targets**
 

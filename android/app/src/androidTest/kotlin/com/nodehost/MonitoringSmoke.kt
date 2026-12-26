@@ -262,4 +262,35 @@ internal class MonitoringSmoke(
         } while (SystemClock.elapsedRealtime() < deadline)
         error("Timed out awaiting $description. Last evidence: ${JSONObject(evidence)}. Current: ${map(monitor("projectSnapshot", project))["processes"]}")
     }
+
+    companion object {
+        fun historyRetention(context: android.content.Context) {
+            val store = androidx.room.Room.inMemoryDatabaseBuilder(context, Store::class.java).build()
+            try {
+                val repo = com.nodehost.monitoring.MetricsRepository(store)
+                val now = 10 * 86_400_000L
+                val role = "APPLICATION_UID"
+                val measured = com.nodehost.monitoring.Metric(4.0, "bytes_per_second", "ANDROID_TRAFFIC_STATS_UID")
+                val unavailable = measured.copy(value = null, quality = "UNAVAILABLE", reason = "VALID_DELTA_REQUIRED")
+                val name = "uidUploadRate"
+                for (daysAgo in listOf(0L, 2, 6, 8)) {
+                    val sampleAt = now - daysAgo * 86_400_000
+                    repo.record("", 0, role, sampleAt - 2000, mapOf(name to measured))
+                    repo.record("", 0, role, sampleAt - 1000, mapOf(name to unavailable))
+                }
+                repo.flush(60_000, now, 7, 3000, force = true)
+                fun tier(number: Int) = repo.dao.history(number, 0, null, name, true, role, 50)
+                check(tier(0).size == 2 && tier(1).size == 2 && tier(2).size == 6)
+                check(tier(2).sumOf { row -> row.count } == 3 && tier(2).sumOf { row -> row.missing } == 3)
+                repo.dao.alert(com.nodehost.monitoring.ResourceAlert("fixture-alert", "", null, "TEST", "WARNING",
+                    1.0, 1.0, 0, now, "ACTIVE", "Synthetic monitoring assertion", "NOTIFY"))
+                store.projects().put(ProjectRow("fixture-history", """{"name":"Synthetic retention project"}"""))
+                repo.clear()
+                check(tier(2).isEmpty())
+                check(store.projects().get("fixture-history") != null && repo.dao.alerts(null).size == 1)
+            } finally {
+                store.close()
+            }
+        }
+    }
 }

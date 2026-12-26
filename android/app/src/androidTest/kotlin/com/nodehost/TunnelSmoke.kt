@@ -36,6 +36,7 @@ class TunnelSmoke : Instrumentation() {
                     val peer = fixture("esm", "index.mjs", 19371)
                     report.putString("monitoring", MonitoringSmoke(this, manager, id, peer).run())
                 }
+                "monitoring-history" -> MonitoringSmoke.historyRetention(targetContext)
                 "monitoring-tunnel" -> {
                     check(args.getString("public") == "authorized-fixtures")
                     val id = fixture("basic", "server.js", 19372)

@@ -8,9 +8,10 @@ NodeHost v0.5.0 imports trusted Node.js ZIPs and runs them on ARM64 Android. It 
 - Configure local readiness and health probes, restart limits, timeouts, and boot restoration per project.
 - Manage environment profiles with encrypted secrets. Inspect execution history and search bounded, redacted logs.
 - Discover registry packages, inspect versions and installed dependency trees, review updates, and run supervised package changes. The package manager also handles project registries, audits, cache verification and offline installs.
+- Open Monitoring for active process usage, device and UID network readings, storage analysis, charts, policies, alerts and Android Documents export. [Monitoring guide](docs/Resource_Monitoring.md)
 - Use Settings to verify APK runtime assets or rebuild the extracted npm bundle.
 
-See the [package manager](docs/Package_Manager.md), [v0.5.0 architecture](docs/V0.5.0_Architecture.md), [v0.5.0 device results](docs/Device_Test_Results_V0.5.0.md), [v0.4.0 architecture](docs/V0.4.0_Architecture.md), [file manager](docs/File_Manager.md), [code editor](docs/Code_Editor.md), [implementation status](docs/Implementation_Status.md), and [device test results](docs/Device_Test_Results_V0.4.0.md).
+See the [v0.6.0 architecture](docs/V0.6.0_Architecture.md), [v0.6.0 device results](docs/Device_Test_Results_V0.6.0.md), and [package manager](docs/Package_Manager.md), [v0.5.0 architecture](docs/V0.5.0_Architecture.md), [v0.5.0 device results](docs/Device_Test_Results_V0.5.0.md), [v0.4.0 architecture](docs/V0.4.0_Architecture.md), [file manager](docs/File_Manager.md), [code editor](docs/Code_Editor.md), [implementation status](docs/Implementation_Status.md), and [device test results](docs/Device_Test_Results_V0.4.0.md).
 
 ## Build environment
 
