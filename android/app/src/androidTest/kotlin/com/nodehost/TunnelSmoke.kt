@@ -31,6 +31,54 @@ class TunnelSmoke : Instrumentation() {
         try {
             manager = Manager.get(targetContext)
             when (args.getString("suite")) {
+                "monitoring" -> {
+                    val id = fixture("monitoring", "server.js", 19370)
+                    val peer = fixture("esm", "index.mjs", 19371)
+                    report.putString("monitoring", MonitoringSmoke(this, manager, id, peer).run())
+                }
+                "monitoring-history" -> MonitoringSmoke.historyRetention(targetContext)
+                "monitoring-tunnel" -> {
+                    check(args.getString("public") == "authorized-fixtures")
+                    val id = fixture("basic", "server.js", 19372)
+                    task { manager.start(id) }
+                    await("monitoring fixture origin", 20_000) { state(id) == "RUNNING" }
+                    task {
+                        manager.tunnels.configure(id, mapOf("enabled" to true, "mode" to "quick"))
+                        manager.tunnels.start(id, true)
+                    }
+                    await("monitoring connector readiness", 55_000) { tunnel(id)["connectorConnected"] == true }
+                    val connector = connectorMetrics(setOf(id)).single()
+                    val snapshot = tunnel(id)
+                    val publicUrl = snapshot["publicUrl"] as? String
+                    val origin = local(19372).getInt("pid")
+                    val verified = if (publicUrl == null) false else runCatching {
+                        val conn = URL("$publicUrl/metrics").openConnection(Proxy.NO_PROXY) as HttpURLConnection
+                        try {
+                            conn.connectTimeout = 4500
+                            conn.readTimeout = 4500
+                            check(conn.responseCode == 200)
+                            val body = conn.inputStream.bufferedReader().use { it.readText() }
+                            JSONObject(body).getInt("pid") == origin
+                        } finally { conn.disconnect() }
+                    }.getOrDefault(false)
+                    report.putString("connectorMetrics", JSONObject(connector + ("publicRouteVerified" to verified)).toString())
+                    task { manager.tunnels.stop(id) }
+                    await("monitoring connector exit", 15_000) { tunnel(id)["phase"] == "STOPPED" }
+                }
+                "monitoring-ui-create" -> {
+                    val id = fixture("monitoring", "server.js", 19370)
+                    task { manager.update(id, mapOf("name" to "NodeHost disposable monitoring UI fixture")) }
+                    report.putString("fixtureProjectId", id)
+                    created.remove(id)
+                }
+                "monitoring-ui-remove" -> {
+                    val id = requireNotNull(args.getString("fixtureId"))
+                    task {
+                        check(manager.list().single { it["id"] == id }["name"] == "NodeHost disposable monitoring UI fixture")
+                        manager.stop(id)
+                    }
+                    created.add(id)
+                }
                 "packages" -> PackageSmoke(this, manager, fixture("basic", "server.js", 19350)).run()
                 "packages-ui-create" -> {
                     val id = fixture("basic", "server.js", 19351)
@@ -138,6 +186,12 @@ class TunnelSmoke : Instrumentation() {
             await("public verification", 75_000) { tunnel(id)["publicVerified"] == true }
             check(tunnel(id)["connectorConnected"] == true)
         }
+        if (args.getString("monitoring") == "verified") {
+            val metrics = connectorMetrics(setOf(basic, express))
+            signal("connector_metrics_measured", JSONObject(metrics.mapIndexed { index, row ->
+                "connector${index + 1}" to row["connections"]
+            }.toMap()))
+        }
         val basicStart = tunnel(basic)
         val expressStart = tunnel(express)
         hostBarrier("public", JSONObject().put("basicUrl", basicStart["publicUrl"])
@@ -204,7 +258,15 @@ class TunnelSmoke : Instrumentation() {
     private fun fixture(name: String, entry: String, port: Int): String {
         val zip = File.createTempFile(name, ".zip", targetContext.cacheDir)
         return try {
-            context.assets.open("$name.zip").use { data -> zip.outputStream().use { data.copyTo(it) } }
+            if (name == "monitoring") {
+                java.util.zip.ZipOutputStream(zip.outputStream()).use { out ->
+                    for (file in listOf("package.json", "server.js", "install.cjs")) {
+                        out.putNextEntry(java.util.zip.ZipEntry(file))
+                        context.assets.open("monitoring/$file").use { it.copyTo(out) }
+                        out.closeEntry()
+                    }
+                }
+            } else context.assets.open("$name.zip").use { data -> zip.outputStream().use { data.copyTo(it) } }
             task {
                 val metadata = manager.inspect(Uri.fromFile(zip).toString())
                 manager.commit(metadata.getValue("inspectionId") as String, mapOf(
@@ -225,6 +287,41 @@ class TunnelSmoke : Instrumentation() {
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun connectorMetrics(projects: Set<String>): List<Map<String, Any?>> {
+        val settings = monitor("status") as Map<*, *>
+        try {
+            monitor("configure", mapOf("mode" to "HIGH_REFRESH"))
+            var observed = emptyList<Map<String, Any?>>()
+            await("real connector metrics", 28_000) {
+                monitor("visible")
+                val snapshot = monitor("tunnel.snapshot") as Map<*, *>
+                val connectors = (snapshot["processes"] as? List<*>).orEmpty()
+                    .filterIsInstance<Map<*, *>>().filter { it["projectId"] in projects }
+                observed = connectors.mapNotNull { row ->
+                    val metrics = row["metrics"] as? Map<*, *> ?: return@mapNotNull null
+                    fun value(key: String) = (metrics[key] as? Map<*, *>)?.get("value")
+                    val count = value("tunnelConnections") as? Number
+                    val pid = row["pid"] as? Int
+                    if (pid == null || count == null || count.toInt() <= 0) null
+                    else mapOf("connections" to count, "pid" to pid, "requests" to value("tunnelRequests"),
+                        "requestErrors" to value("tunnelRequestErrors"), "inFlight" to value("tunnelInFlight"),
+                        "bandwidth" to value("tunnelBandwidth"), "protocol" to value("tunnelProtocol"))
+                }
+                observed.size == projects.size
+            }
+            check(observed.all { it["bandwidth"] == null })
+            return observed
+        } finally {
+            monitor("configure", settings)
+        }
+    }
+
+    private fun monitor(method: String, args: Map<*, *> = emptyMap<String, Any?>()): Any? {
+        val future = java.util.concurrent.CompletableFuture<Any?>()
+        manager.monitoring.request(method, args) { it.fold(future::complete, future::completeExceptionally) }
+        return future.get(10, TimeUnit.SECONDS)
     }
 
     private fun signal(name: String, data: JSONObject = JSONObject()) {

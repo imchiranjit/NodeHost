@@ -3,6 +3,7 @@ package com.nodehost.packages
 import android.content.Context
 import android.system.Os
 import com.nodehost.RuntimeManager
+import com.nodehost.monitoring.MonitoredProcess
 import com.nodehost.files.ProjectPathResolver
 import org.json.JSONArray
 import org.json.JSONObject
@@ -76,6 +77,7 @@ internal class NpmCommandExecutor(
         timeout: Long = 60, scripts: Boolean = false, json: Boolean = true,
         audit: Boolean = false, onLog: ((String, String) -> Unit)? = null,
         inspect: JSONObject? = null, exit: (Int) -> Unit = {},
+        observe: ((Process?) -> MonitoredProcess?)? = null,
     ): NpmResult {
         cancellation.check()
         if (scripts && !File("/system/bin/sh").canExecute())
@@ -128,16 +130,18 @@ internal class NpmCommandExecutor(
                 put("TMPDIR", temp.path)
                 put("GIT_CONFIG_NOSYSTEM", "1")
                 put("GIT_CONFIG_GLOBAL", "/dev/null")
+                if (observe != null) put("NODEHOST_REPORT_LAUNCHER_PID", "1")
             }
             cancellation.check()
             val child = builder.start()
             val secrets = credentials.map { it.second }.distinct().sortedByDescending(String::length)
             try {
                 cancellation.attach(child)
+                val monitored = observe?.invoke(child)
                 val stdout = readers.submit<Capture> { capture(child.inputStream, 12 * 1024 * 1024, secrets,
                     if (!json && onLog != null) { line -> onLog("npm.stdout", line) } else null) }
                 val stderr = readers.submit<Capture> { capture(child.errorStream, 256 * 1024, secrets,
-                    onLog?.let { log -> { line -> log("npm.stderr", line) } }) }
+                    onLog?.let { log -> { line -> log("npm.stderr", line) } }, monitored?.let { it::accept }) }
                 if (!child.waitFor(timeout, TimeUnit.SECONDS)) {
                     child.outputStream.close()
                     child.waitFor()
@@ -154,6 +158,7 @@ internal class NpmCommandExecutor(
                 child.outputStream.close()
                 if (child.isAlive) child.waitFor()
                 cancellation.attach(null)
+                observe?.invoke(null)
             }
         } finally {
             ProjectPathResolver.deleteTree(work)
@@ -166,14 +171,15 @@ internal class NpmCommandExecutor(
     }
 
     private data class Capture(val text: String, val truncated: Boolean)
-    private fun capture(stream: InputStream, cap: Int, secrets: List<String>, log: ((String) -> Unit)?): Capture =
+    private fun capture(stream: InputStream, cap: Int, secrets: List<String>, log: ((String) -> Unit)?,
+                        consume: ((String) -> Boolean)? = null): Capture =
         stream.bufferedReader().use { source ->
             val text = StringBuilder()
             val line = StringBuilder()
             val buffer = CharArray(4096)
             var truncated = false
             fun publish() {
-                if (line.isNotEmpty()) log?.invoke(if (line.length > 4096) "[Oversized npm line omitted]"
+                if (line.isNotEmpty() && consume?.invoke(line.toString()) != true) log?.invoke(if (line.length > 4096) "[Oversized npm line omitted]"
                     else redact(line.toString(), secrets))
                 line.setLength(0)
             }
@@ -183,7 +189,7 @@ internal class NpmCommandExecutor(
                 val remaining = cap - text.length
                 text.append(buffer, 0, minOf(read, remaining))
                 if (read > remaining) truncated = true
-                if (log == null) continue
+                if (log == null && consume == null) continue
                 for (i in 0 until read) {
                     if (buffer[i] == '\n') publish() else if (line.length <= 4096) line.append(buffer[i])
                 }

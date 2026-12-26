@@ -33,7 +33,8 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != parent || stopping) return 70;
-    if (controlled && getenv("NODEHOST_REPORT_LAUNCHER_PID") != NULL) {
+    int report_identity = getenv("NODEHOST_REPORT_LAUNCHER_PID") != NULL;
+    if (report_identity) {
         fprintf(stderr, "NODEHOST_LAUNCHER_PID=%ld\n", (long)getpid());
         unsetenv("NODEHOST_REPORT_LAUNCHER_PID");
     }
@@ -47,6 +48,9 @@ int main(int argc, char **argv) {
             int input = open("/dev/null", O_RDONLY);
             if (input < 0 || dup2(input, STDIN_FILENO) < 0) _exit(74);
             if (input != STDIN_FILENO) close(input);
+        }
+        if (report_identity) {
+            dprintf(STDERR_FILENO, "NODEHOST_CHILD_PID=%ld\n", (long)getpid());
         }
         execv(argv[command], argv + command);
         perror("execv"); _exit(127);

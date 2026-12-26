@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- Added per-process resource monitoring, Android system and UID network readings, storage analysis and connector metrics.
+- Added optional Node.js runtime telemetry, CPU and RSS policies, alerts, historical charts and CSV and JSON export through Android Documents.
+- Added the Room 7→8 monitoring migration. The launcher now reports its primary child identity before execution when requested. Node.js, npm and cloudflared retain their previous bytes.
+
 ## 0.5.0
 
 - Added graphical npm discovery, version and compatibility review, scoped installs, direct dependency removal, within-range updates and lazy dependency inspection.

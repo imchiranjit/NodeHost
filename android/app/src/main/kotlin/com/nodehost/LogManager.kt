@@ -44,10 +44,10 @@ class LogManager(
         input.bufferedReader().use { reader ->
             val buffer = CharArray(2048)
             val line = StringBuilder()
-            var first = true
+            var initialLines = 2
             fun flush() {
-                val consume = first && line.length <= 8192 && firstLine?.invoke(line.toString()) == true
-                first = false
+                val consume = initialLines > 0 && line.length <= 8192 && firstLine?.invoke(line.toString()) == true
+                initialLines--
                 if (consume) { line.setLength(0); return }
                 if (line.isEmpty()) return
                 var safe = if (line.length > 8192) "[Oversized line omitted]" else line.toString()

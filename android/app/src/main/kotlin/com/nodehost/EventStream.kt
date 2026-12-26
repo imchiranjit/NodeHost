@@ -44,7 +44,12 @@ class EventStream {
         synchronized(lock) {
             val number = ++sequence
             if (sink == null) return
-            if (queue.size >= 128) queue.removeFirst()
+            if (queue.size >= 128) {
+                val replaceable = queue.firstOrNull { it["type"] in lowPriority }
+                if (replaceable != null) queue.remove(replaceable)
+                else if (type in lowPriority) return
+                else queue.removeFirst()
+            }
             queue.addLast(mapOf(
                 "version" to 1, "session" to session, "sequence" to number, "type" to type,
                 "projectId" to id, "generation" to generation, "timestamp" to Instant.now().toString(), "payload" to payload,
@@ -64,5 +69,8 @@ class EventStream {
             sink to items
         }
         batch.forEach { destination?.success(it) }
+    }
+    private companion object {
+        val lowPriority = setOf("monitoring.sampleBatch", "monitoring.storageProgress")
     }
 }

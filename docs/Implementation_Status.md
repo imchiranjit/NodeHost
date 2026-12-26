@@ -1,5 +1,11 @@
 # NodeHost implementation status
 
+## Resource monitoring (0.6.0)
+
+Monitoring adds generation-scoped process observations, Android device and UID network readings, storage scans, cooperative Node telemetry and bounded history. Resource actions use the supervisor and start disabled. Room schema 8 adds monitoring tables with a non-destructive migration.
+
+See [resource monitoring](Resource_Monitoring.md), [release architecture](V0.6.0_Architecture.md), and [device acceptance and limitations](Device_Test_Results_V0.6.0.md).
+
 ## Package manager (0.5.0)
 
 Project details and the file explorer open the package manager. Kotlin owns discovery, supervised npm jobs, file coordination, registry authentication, audit and cache. Room 7 adds bounded operation history and package settings through a non-destructive migration. The ARM64 Node.js, npm, cloudflared and launcher bytes retain the verified baseline.

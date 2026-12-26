@@ -25,3 +25,7 @@ The synthetic Room migration test creates its own schema-2 database, verifies pr
 ## Schema 6 to 7
 
 Creates package history and package settings tables. Existing project configuration, tunnel, environment, execution and dependency rows are preserved. Package history references projects with cascade deletion and a project/time index. The settings table uses an owner and key pair for per-project and application settings. Registry credentials use ciphertext and IV fields. Project deletion removes package settings for that owner.
+
+## Schema 7 to 8
+
+Creates monitor_points and monitor_alerts. Existing tables and data are preserved. The history and alert clear operations act on their own monitoring tables. Monitoring preferences reside in app-private shared preferences.

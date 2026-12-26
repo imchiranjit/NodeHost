@@ -39,7 +39,7 @@ class TunnelRuntime(private val context: Context, private val launcher: File) {
         builder.environment().apply {
             clear()
             putAll(mapOf("PATH" to "/system/bin", "HOME" to home.absolutePath,
-                "TMPDIR" to home.absolutePath, "NO_AUTOUPDATE" to "true"))
+                "TMPDIR" to home.absolutePath, "NO_AUTOUPDATE" to "true", "NODEHOST_REPORT_LAUNCHER_PID" to "1"))
         }
         val process = builder.start()
         try {

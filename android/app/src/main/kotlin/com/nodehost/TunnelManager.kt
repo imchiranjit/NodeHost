@@ -1,6 +1,7 @@
 package com.nodehost
 
 import android.os.SystemClock
+import com.nodehost.monitoring.*
 import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -21,16 +22,18 @@ class TunnelManager(
     // All session state is owned by the server supervisor's serialized executor.
     private val sessions = mutableMapOf<String, Session>()
     private val states = mutableMapOf<String, TunnelState>()
-    private var generation = 0L
+    private var generation = System.currentTimeMillis() * 1000
 
     private data class Session(
         val process: Process,
+        val observed: MonitoredProcess,
         val generation: Long,
         val started: Long,
         val config: TunnelConfig,
         var url: String?,
         var metricsPort: Int? = null,
         var connectorId: String? = null,
+        var protocol: String? = null,
         var connectedAtLeastOnce: Boolean = false,
         var disconnectedAt: Long? = null,
         var readinessPending: Boolean = false,
@@ -81,20 +84,23 @@ class TunnelManager(
             token?.fill(0)
         }
         val now = SystemClock.elapsedRealtime()
-        val session = Session(process, ++generation, now, config, config.hostname?.let { "https://$it" })
+        val nextGeneration = ++generation
+        val session = Session(process, MonitoredProcess(id, nextGeneration, ProcessRole.CLOUDFLARED, process, now),
+            nextGeneration, now, config, config.hostname?.let { "https://$it" })
         sessions[id] = session
         publish(id, TunnelState(TunnelPhase.STARTING, session.generation, session.url, now))
         logs.append(dir, "[NodeHost] Starting connector")
         readers.execute {
             runCatching {
-                logs.collect(process.inputStream, dir, config.mode == "named") { message ->
+                logs.collect(process.inputStream, dir, config.mode == "named", session.observed::accept) { message, protocol ->
                     val metrics = metricsLine.matchEntire(message)?.groupValues?.get(1)?.toIntOrNull()
                     val connector = connectorLine.matchEntire(message)?.groupValues?.get(1)
                     val url = if (config.mode == "quick") TunnelConfig.quickUrl(message) else null
-                    if (metrics != null || connector != null || url != null) work.execute {
+                    if (metrics != null || connector != null || url != null || protocol != null) work.execute {
                         if (sessions[id]?.generation == session.generation && !session.stopping) {
                             if (metrics != null && metrics in 1..65535) session.metricsPort = metrics
                             if (connector != null) session.connectorId = connector
+                            if (protocol != null) session.protocol = protocol
                             if (url != null && session.url == null) {
                                 session.url = url
                                 publish(id, states.getValue(id).copy(publicUrl = url))
@@ -133,6 +139,12 @@ class TunnelManager(
         // The native launcher sends SIGTERM to its child group, then SIGKILL after five seconds.
         // Closing the Process streams via destroy() is safe once the launcher has its own handles.
         session.process.destroy()
+    }
+
+    internal fun monitoringTargets() = sessions.mapNotNull { (id, session) ->
+        if (!session.process.isAlive) null else ProcessTarget(session.observed, id, phase(id).name,
+            tunnelPort = session.metricsPort, connectorId = session.connectorId, reconnects = session.connectionEpoch,
+            tunnelProtocol = session.protocol)
     }
 
     fun activeCount() = sessions.size
