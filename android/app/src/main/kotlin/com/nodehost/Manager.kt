@@ -5,6 +5,8 @@ import com.nodehost.packages.*
 import com.nodehost.monitoring.*
 import android.os.SystemClock
 import com.nodehost.files.*
+import com.nodehost.terminal.TerminalEvents
+import com.nodehost.terminal.TerminalManager
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -59,6 +61,38 @@ class Manager(private val ctx: Context) {
     private val resourceRestarts = mutableMapOf<String, ArrayDeque<Long>>()
     private val packages = PackageManager(ctx, base, runtimeManager, store, events, logs, dependencies, registryConfiguration,
         monitoring::invalidateStorage) { work.execute(it) }
+    internal val terminalEvents = TerminalEvents()
+    internal val terminal: TerminalManager = TerminalManager(ctx, base, work, runtimeManager, ::source,
+        { config(it).optString("name", "Project Terminal") }, { id ->
+            val cfg = config(id)
+            mapOf("PORT" to cfg.getInt("port").toString(), "HOST" to cfg.getString("host"), "NODE_ENV" to "development")
+        }, environment::loadNamed, { id ->
+            require(!maintenance && id !in fileUses && !busy(id) && !packages.uses(id) && !terminalMutationActive(id)) {
+                "PACKAGE_OPERATION_BUSY: Stop the managed server and wait for project package operations."
+            }
+        }, ::terminalManifestFingerprint, { id, paths ->
+            if (!packages.reserved(id)) reconcileSourceChange(id, paths)
+            monitoring.invalidateStorage()
+        }, terminalEvents::notifyChanged)
+
+    private fun terminalMutationActive(id: String) = terminal.mutationActive(id)
+
+    private fun terminalManifestFingerprint(id: String): Map<String, String> {
+        val cfg = config(id)
+        val root = source(id)
+        val launchDirectory = dependencyDirectory(id, cfg)
+        return listOf(root, launchDirectory).distinct().flatMap { directory ->
+            (PackageManifest.inputs + ".npmrc").map { name ->
+                val file = File(directory, name)
+                file.relativeTo(root).invariantSeparatorsPath to when {
+                    !file.isFile || file.canonicalFile != file.absoluteFile -> "-"
+                    file.length() > 8 * 1024 * 1024 -> "${file.length()}:${file.lastModified()}"
+                    else -> file.inputStream().use(RuntimeManager::hash)
+                }
+            }
+        }.toMap()
+    }
+
     private var nextPrune = 0L
     val tunnels = TunnelManager(
         TunnelRepository(store.tunnels()), TunnelRuntime(ctx, launcher), work, readers,
@@ -158,6 +192,7 @@ class Manager(private val ctx: Context) {
             put("dependencyState", runCatching {
                 dependency(row.id, JSONObject(row.configuration)).status
             }.getOrDefault("STALE"))
+            put("liveTerminals", terminal.liveFor(row.id).size)
             put("generation", run?.generation); put("jobState", if (packages.reserved(row.id)) "INSTALLING" else null)
             put("launchError", runCatching { LaunchConfig(source(row.id), JSONObject(row.configuration)) }.exceptionOrNull()?.message)
             put("fileRestartReason", fileRestartReasons[row.id])
@@ -166,6 +201,9 @@ class Manager(private val ctx: Context) {
         }
     }
     fun remove(id: String) {
+        require(terminal.liveFor(id).isEmpty()) {
+            "TERMINAL_PROJECT_BUSY: Close the live project terminals before deleting the project."
+        }
         require(id !in fileUses && !packages.uses(id)) { "FILE_BUSY: Wait for project operations to finish" }
         fileRestarts.remove(id)
         fileRestartReasons.remove(id)
@@ -174,6 +212,7 @@ class Manager(private val ctx: Context) {
         config(id)
         tunnels.remove(id)
         projects.remove(id)
+        terminal.removeProject(id)
         resourceRestarts.remove(id)
         monitoring.removeProject(id)
         states.remove(id)
@@ -210,7 +249,7 @@ class Manager(private val ctx: Context) {
 
     private fun launch(id: String, retry: Retry? = null): String {
         require(id !in fileWrites) { "FILE_BUSY: Wait for the source operation to finish" }
-        require(!busy(id) && !packages.reserved(id)) { "BUSY: Project is busy" }
+        require(!busy(id) && !packages.reserved(id) && !terminal.mutationActive(id)) { "BUSY: Project is busy" }
         require(!maintenance) { "BUSY: Runtime maintenance is in progress" }
         val limits = settings.read()
         require(runs.size < limits.servers) { "CONCURRENCY_LIMIT: Concurrent process limit reached" }
@@ -356,7 +395,8 @@ class Manager(private val ctx: Context) {
     }
 
     private fun beginPackage(id: String, root: File, request: OperationRequest, legacy: Boolean = false): Map<String, Any?> {
-        if (maintenance || id in fileWrites || (!legacy && request.action.mutates && id in fileUses))
+        if (maintenance || id in fileWrites || (request.action.mutates && terminal.mutationActive(id)) ||
+            (!legacy && request.action.mutates && id in fileUses))
             packageError("PACKAGE_OPERATION_BUSY", "Wait for current project and runtime operations to finish.")
         if (request.action.mutates && packages.activeMutations() >= settings.read().installs)
             packageError("PACKAGE_OPERATION_BUSY", "The concurrent package mutation limit was reached.")
@@ -389,7 +429,8 @@ class Manager(private val ctx: Context) {
             else -> {
                 if (maintenance && method !in setOf("registry.list", "registry.test"))
                     packageError("PACKAGE_OPERATION_BUSY", "Wait for runtime maintenance.")
-                if (id in fileWrites && method in setOf("listInstalled", "dependencyTree", "listOutdated", "explain"))
+                if ((id in fileWrites || terminal.mutationActive(id)) &&
+                    method in setOf("listInstalled", "dependencyTree", "listOutdated", "explain"))
                     packageError("PACKAGE_OPERATION_BUSY", "Wait for the file changes to finish.")
                 packages.query(id, root, folder(id), method, args, complete)
             }
@@ -442,6 +483,7 @@ class Manager(private val ctx: Context) {
 
     fun stopAll() {
         bulk.cancelStarts()
+        terminal.closeAll()
         packages.cancelAll()
         tunnels.stopAll()
         (runs.keys + retries.keys).toList().forEach { stop(it) }
@@ -456,11 +498,13 @@ class Manager(private val ctx: Context) {
         ))
     }
 
-    internal data class HostingStatus(val servers: Int, val tunnels: Int, val npmJobs: Int, val active: Int)
+    internal data class HostingStatus(val servers: Int, val tunnels: Int, val npmJobs: Int, val active: Int, val terminals: Int)
     internal fun hostingStatus() = HostingStatus(runs.values.count { it.process.isAlive },
-        tunnels.activeCount(), packages.activeCount(), activeCount())
+        tunnels.activeCount(), packages.activeCount(), activeCount() -
+            (if (terminal.keepInBackground()) 0 else terminal.activeCount()), terminal.activeCount())
 
-    fun activeCount() = runs.size + retries.size + bulk.active().size + packages.activeCount() + if (maintenance) 1 else 0
+    fun activeCount() = runs.size + retries.size + bulk.active().size + packages.activeCount() +
+        terminal.activeCount() + (if (maintenance) 1 else 0)
     private fun tick() {
         tunnels.tick()
         val now = SystemClock.elapsedRealtime()
@@ -509,9 +553,10 @@ class Manager(private val ctx: Context) {
             }
         }
         packages.tick()
+        terminal.tick(now)
         tickFileRestarts(now)
         tickBulk(now)
-        monitoring.tick(now, runs.isNotEmpty() || tunnels.activeCount() > 0 || packages.activeCount() > 0) {
+        monitoring.tick(now, runs.isNotEmpty() || tunnels.activeCount() > 0 || packages.activeCount() > 0 || terminal.activeCount() > 0) {
             val targets = runs.map { (id, run) ->
                 ProcessTarget(run.observed, id, states[id].name, run.probeResult?.elapsedMs?.takeIf { run.probeResult?.error == null },
                     run.healthObservedAt?.let { now - it })
@@ -519,7 +564,7 @@ class Manager(private val ctx: Context) {
             val names = targets.map { it.owned.project }.distinct().associateWith { id ->
                 runCatching { config(id).optString("name", id) }.getOrDefault(id)
             }
-            targets.map { it.copy(name = names.getValue(it.owned.project)) }
+            targets.map { it.copy(name = names.getValue(it.owned.project)) } + terminal.targets()
         }
     }
 
@@ -583,7 +628,8 @@ class Manager(private val ctx: Context) {
             return
         }
         val writes = fileCommands.sourceMutation(method)
-        if (writes && packages.uses(id)) fail("FILE_BUSY", "Wait for dependency installation to finish.")
+        if (writes && (packages.uses(id) || terminal.mutationActive(id)))
+            fail("FILE_BUSY", "Wait for dependency installation to finish.")
         if (fileUses.values.sum() >= 32) fail("FILE_BUSY", "Too many pending file operations.")
         fileUses[id] = (fileUses[id] ?: 0) + 1
         if (writes) fileWrites[id] = (fileWrites[id] ?: 0) + 1

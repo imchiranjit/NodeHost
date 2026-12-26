@@ -7,6 +7,7 @@ import 'package:re_editor/re_editor.dart';
 
 import '../../core/ui.dart';
 import '../../platform.dart';
+import '../terminal/terminal_screen.dart';
 import '../project_files/file_dialogs.dart';
 import '../project_files/file_preview.dart';
 import '../project_files/file_recovery.dart';
@@ -847,6 +848,43 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
     }
   }
 
+  String parentDirectory(String path) {
+    final separator = path.lastIndexOf('/');
+    return separator < 0 ? '' : path.substring(0, separator);
+  }
+
+  Future<void> runWithNode(EditorDocument doc) async {
+    if (doc.dirty) {
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Run JavaScript file'),
+          content: const Text('This file has unsaved changes.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel')),
+            TextButton(
+                onPressed: () => Navigator.pop(context, 'last'),
+                child: const Text('Run Last Saved Version')),
+            FilledButton(
+                onPressed: () => Navigator.pop(context, 'save'),
+                child: const Text('Save and Run')),
+          ],
+        ),
+      );
+      if (!mounted || choice == null || !tabs.contains(doc)) return;
+      if (choice == 'save' && !await save(doc)) return;
+    }
+    if (!mounted) return;
+    await openTerminal(context,
+        project: project,
+        type: 'DIRECT_PROCESS',
+        directory: parentDirectory(doc.path),
+        entrypoint: doc.path);
+    if (mounted) await checkDisk();
+  }
+
   Future<void> editorAction(String action) async {
     final doc = active;
     if (action == 'open') {
@@ -865,8 +903,27 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
       await recentFiles();
       return;
     }
+    if (action == 'terminal') {
+      await openTerminal(context, project: project, type: 'PROJECT_SHELL');
+      return;
+    }
+    if (action == 'terminalSessions') {
+      await openTerminal(context, project: project);
+      return;
+    }
+    if (action == 'terminalNpm') {
+      await chooseTerminalNpm(context, project);
+      return;
+    }
     if (doc == null) return;
     switch (action) {
+      case 'terminalHere':
+        await openTerminal(context,
+            project: project,
+            type: 'PROJECT_SHELL',
+            directory: parentDirectory(doc.path));
+      case 'terminalRun':
+        await runWithNode(doc);
       case 'restart':
         await save(doc, restart: true);
       case 'validate':
@@ -957,7 +1014,22 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
               onSelected: editorAction,
               itemBuilder: (_) => [
                 const PopupMenuItem(value: 'open', child: Text('Open file')),
+                const PopupMenuItem(
+                    value: 'terminal', child: Text('Open Terminal')),
+                const PopupMenuItem(
+                    value: 'terminalSessions',
+                    child: Text('View Existing Terminal Session')),
+                const PopupMenuItem(
+                    value: 'terminalNpm',
+                    child: Text('Run Selected npm Script')),
                 if (doc != null) ...[
+                  const PopupMenuItem(
+                      value: 'terminalHere',
+                      child: Text('Open Terminal in Current Directory')),
+                  if (isNodeEntry(doc.path))
+                    const PopupMenuItem(
+                        value: 'terminalRun',
+                        child: Text('Run Current JavaScript File')),
                   if (running && doc.editable)
                     const PopupMenuItem(
                         value: 'restart',

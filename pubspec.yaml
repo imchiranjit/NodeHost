@@ -1,7 +1,7 @@
 name: nodehost
 description: Android Node.js server manager
 publish_to: none
-version: 0.6.0+6
+version: 0.7.0+7
 environment:
   sdk: '>=3.6.0 <4.0.0'
 dependencies:
@@ -9,6 +9,7 @@ dependencies:
     sdk: flutter
   re_editor: ^0.10.0
   re_highlight: ^0.0.3
+  xterm: 4.0.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

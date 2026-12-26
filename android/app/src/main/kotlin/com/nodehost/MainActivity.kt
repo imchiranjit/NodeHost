@@ -21,6 +21,9 @@ class MainActivity : FlutterActivity() {
     private val io = Executors.newSingleThreadExecutor()
     private var stream: EventChannel? = null
     private var streamHandler: EventChannel.StreamHandler? = null
+    private val terminalOwner = java.util.UUID.randomUUID().toString()
+    private var terminalStream: EventChannel? = null
+    private var terminalHandler: EventChannel.StreamHandler? = null
     private var picker: MethodChannel.Result? = null
     private var monitoringExport: Map<*, *>? = null
     private var fileSelection: Pair<String, Boolean>? = null
@@ -46,6 +49,10 @@ class MainActivity : FlutterActivity() {
         stream = EventChannel(engine.dartExecutor.binaryMessenger, "nodehost/events/v1").also {
             it.setStreamHandler(streamHandler)
         }
+        terminalHandler = manager.terminalEvents.handler(terminalOwner)
+        terminalStream = EventChannel(engine.dartExecutor.binaryMessenger, "nodehost/terminal/events/v1").also {
+            it.setStreamHandler(terminalHandler)
+        }
         MethodChannel(engine.dartExecutor.binaryMessenger,"nodehost/control/v1").setMethodCallHandler { call, result ->
             if (call.method == "project.pick") {
                 if (picker != null) { result.error("BUSY","Picker already open",null); return@setMethodCallHandler }
@@ -57,6 +64,30 @@ class MainActivity : FlutterActivity() {
                 return@setMethodCallHandler
             }
             val args = call.arguments as? Map<*, *> ?: emptyMap<String,Any>()
+            if (call.method.startsWith("terminal.")) {
+                val method = call.method.removePrefix("terminal.")
+                manager.work.execute {
+                    val outcome = runCatching {
+                        if (method == "closeProject") {
+                            require(args["confirmed"] == true) { "TERMINAL_PERMISSION_DENIED: Confirm closing project terminals." }
+                            manager.terminal.closeProject(args["projectId"] as? String ?: "")
+                            null
+                        } else manager.terminal.request(method, args, terminalOwner)
+                    }
+                    val retain = outcome.isSuccess && method in setOf("create", "settings.update") &&
+                        manager.terminal.keepInBackground() && manager.terminal.activeCount() > 0
+                    runOnUiThread {
+                        if (retain) runCatching {
+                            startForegroundService(Intent(this, HostingService::class.java))
+                        }.onFailure { manager.terminalEvents.notifyChanged() }
+                        outcome.fold({ value -> result.success(value) }) { failure ->
+                            val message = failure.message ?: "Terminal operation failed."
+                            result.error(errorCode(message, failure), message, null)
+                        }
+                    }
+                }
+                return@setMethodCallHandler
+            }
             if (call.method.startsWith("monitoring.")) {
                 val method = call.method.removePrefix("monitoring.")
                 if (method == "export") {
@@ -418,6 +449,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        terminalHandler?.onCancel(null)
+        terminalStream?.setStreamHandler(null)
+        terminalHandler = null
+        terminalStream = null
+        manager.work.execute { manager.terminal.detach(terminalOwner) }
         streamHandler?.onCancel(null)
         stream?.setStreamHandler(null)
         streamHandler = null

@@ -42,8 +42,14 @@ def main(destination):
     runtime = manifest(app(f"find {native[1]} -type f -name '*exec.so' -o -name 'libnh_launch.so' | xargs sha256sum"), basename=True)
     if set(runtime) != {"libnode_exec.so", "libcloudflared_exec.so", "libnh_launch.so"}:
         raise ValueError("Native runtime manifest incomplete")
+    terminal = manifest(app(rf"find {native[1]} -type f \( -name 'libnh_pty.so' -o -name 'libnh_npm.so' \) -exec sha256sum {{}} +"), basename=True)
+    if terminal and set(terminal) != {"libnh_pty.so", "libnh_npm.so"}:
+        raise ValueError("Terminal runtime manifest incomplete")
     npm = manifest(app("cd files/nodehost/runtime && find . -type f -path '*npm*' -exec sha256sum {} +"))
-    pathlib.Path(destination).write_text(json.dumps(dict(schema=schema, projects=projects, runtime=runtime, npm=npm), indent=2, sort_keys=True) + "\n")
+    report = dict(schema=schema, projects=projects, runtime=runtime, npm=npm)
+    if terminal:
+        report["terminal"] = terminal
+    pathlib.Path(destination).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 def manifest(data, basename=False):
     rows = {}

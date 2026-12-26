@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 
 import '../../core/ui.dart';
 import '../../platform.dart';
+import '../terminal/terminal_screen.dart';
+import '../terminal/terminal_api.dart';
 import '../../remote_access.dart';
 import '../environment/environment_screen.dart';
 import '../logs/logs_screen.dart';
@@ -102,12 +104,29 @@ class _ServerDetailsState extends State<ServerDetails> {
   }
 
   Future<void> delete() async {
-    if (!await confirmAction(
-        context,
-        'Delete project?',
-        'Source, configuration, logs and history will be permanently removed.',
-        'Delete')) return;
     try {
+      Future<List<TerminalRow>> liveTerminals() async =>
+          (await TerminalApi.sessions())
+              .where((row) => row['projectId'] == id && TerminalApi.active(row))
+              .toList();
+      final live = await liveTerminals();
+      if (!mounted) return;
+      if (!await confirmAction(
+          context,
+          'Delete project?',
+          'Source, configuration, logs and history will be permanently removed.'
+              '${live.isEmpty ? '' : ' This also closes ${live.length} live project terminal sessions.'}',
+          'Delete')) return;
+      if (live.isNotEmpty) {
+        await TerminalApi.call(
+            'closeProject', {'projectId': id, 'confirmed': true});
+        for (var check = 0;
+            check < 25 && (await liveTerminals()).isNotEmpty;
+            check++) {
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        }
+      }
+      if (!mounted) return;
       await NodeHost.call('project.delete', {'id': id});
       if (mounted) Navigator.pop(context);
     } catch (failure) {
@@ -228,6 +247,11 @@ class _ServerDetailsState extends State<ServerDetails> {
         if (!canEdit)
           const Text(
               'Stop the server and wait for jobs to finish to edit launch, recovery, or boot settings.'),
+        routeTile(
+            Icons.terminal,
+            'Terminal',
+            'Open or reconnect to project sessions',
+            () => openTerminal(context, project: project)),
         const SectionTitle('Dependencies'),
         routeTile(
             Icons.inventory_2_outlined,

@@ -1,5 +1,11 @@
 # NodeHost implementation status
 
+## Interactive terminal (0.7.0)
+
+The ARM64 APK packages a native PTY broker and npm executable adapter. The existing supervisor owns terminal sessions and exposes bounded transport and qualified process observations. Flutter renders ANSI output using xterm.dart and reconnects to native sessions. Room stays at schema 8.
+
+[Terminal architecture](V0.7.0_Architecture.md) · [Device acceptance](Device_Test_Results_V0.7.0.md) · [Known restrictions](Terminal_Security.md)
+
 ## Resource monitoring (0.6.0)
 
 Monitoring adds generation-scoped process observations, Android device and UID network readings, storage scans, cooperative Node telemetry and bounded history. Resource actions use the supervisor and start disabled. Room schema 8 adds monitoring tables with a non-destructive migration.

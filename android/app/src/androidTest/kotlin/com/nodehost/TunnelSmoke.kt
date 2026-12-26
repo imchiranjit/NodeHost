@@ -31,6 +31,10 @@ class TunnelSmoke : Instrumentation() {
         try {
             manager = Manager.get(targetContext)
             when (args.getString("suite")) {
+                "terminal" -> {
+                    val id = fixture("basic", "server.js", 19390)
+                    report.putString("terminal", TerminalSmoke(targetContext, context, manager, id).run())
+                }
                 "monitoring" -> {
                     val id = fixture("monitoring", "server.js", 19370)
                     val peer = fixture("esm", "index.mjs", 19371)
