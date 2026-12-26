@@ -25,10 +25,12 @@ class Terminal:
         self.pending = bytearray()
 
     def expect(self, pattern, timeout=5):
+        if isinstance(pattern, bytes):
+            pattern = re.compile(re.escape(pattern))
         with selectors.DefaultSelector() as selector:
             selector.register(self.process.stdout, selectors.EVENT_READ)
             deadline = time.monotonic() + timeout
-            while pattern not in self.pending:
+            while (match := pattern.search(self.pending)) is None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not selector.select(remaining):
                     raise AssertionError(f"Missing {pattern!r}. Output: {self.output[-1200:]!r}")
@@ -40,7 +42,9 @@ class Terminal:
                 self.output.extend(data)
                 if len(self.output) > 512 * 1024:
                     raise AssertionError("Fixture output exceeded its bound")
-            del self.pending[:self.pending.index(pattern) + len(pattern)]
+            matched = match.group()
+            del self.pending[:match.end()]
+            return matched
 
     def frame(self, kind, payload):
         self.process.stdin.write(kind + struct.pack(">H", len(payload)) + payload)
@@ -71,7 +75,8 @@ class PtyAcceptance(unittest.TestCase):
         if DEVICE:
             package = subprocess.check_output(["adb", "shell", "dumpsys", "package", "com.nodehost"], text=True)
             directory = re.search(r"(?:nativeLibraryDir|legacyNativeLibraryDir)=(/[A-Za-z0-9_./=+~-]+)", package)[1]
-            cls.command = ["adb", "shell", "-T", "run-as", "com.nodehost", directory + ("" if directory.endswith("/arm64") else "/arm64") + "/libnh_pty.so"]
+            cls.native = directory if directory.endswith("/arm64") else directory + "/arm64"
+            cls.command = ["adb", "shell", "-T", "run-as", "com.nodehost", cls.native + "/libnh_pty.so"]
             cls.shell = "/system/bin/sh"
         else:
             cls.tmp = tempfile.TemporaryDirectory()
@@ -128,14 +133,8 @@ class PtyAcceptance(unittest.TestCase):
     def test_close_hangs_up_owned_job(self):
         terminal = self.terminal(self.shell, "-i")
         terminal.send(b"sleep 30 & printf 'OWNED_PID_%s\\n' \"$!\"\n")
-        terminal.expect(b"OWNED_PID_")
-        terminal.expect(b"\r\n")
-        match = re.search(rb"OWNED_PID_([0-9]+)\r\n", terminal.output)
-        if match is None:
-            terminal.expect(b"\r\n")
-            match = re.search(rb"OWNED_PID_([0-9]+)\r\n", terminal.output)
-        self.assertIsNotNone(match)
-        pid = int(match[1])
+        marker = terminal.expect(re.compile(rb"OWNED_PID_[0-9]+\r+\n"))
+        pid = int(marker.removeprefix(b"OWNED_PID_").strip())
         def stat():
             if DEVICE:
                 return subprocess.run(
@@ -165,6 +164,18 @@ class PtyAcceptance(unittest.TestCase):
         terminal.process.wait(timeout=3)
         self.assertEqual(terminal.process.returncode, 127)
         self.assertIn(b"PTY_EXEC_FAILED", terminal.process.stderr.read(256))
+
+    @unittest.skipUnless(DEVICE, "Uses the packaged Android Node runtime")
+    def test_repl_returns_to_interactive_shell(self):
+        terminal = self.terminal(self.shell, "-i")
+        terminal.send(f"NODE_REPL_HISTORY='' {self.native}/libnode_exec.so\n".encode())
+        terminal.expect(b"Welcome to Node.js v26.13.0", timeout=10)
+        terminal.send(b"console.log('REPL_' + 'tty')\n")
+        terminal.expect(b"REPL_tty\r\n")
+        terminal.send(b"\x04")
+        terminal.expect(b"$ ")
+        terminal.send(b"printf 'SHELL_%s\\n' resumed\n")
+        terminal.expect(b"SHELL_resumed\r\n")
 
 
 if __name__ == "__main__":

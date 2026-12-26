@@ -87,6 +87,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 140));
     await tester.pump();
     expect(find.byType(TerminalView), findsOneWidget);
+    final first =
+        tester.widget<TerminalView>(find.byType(TerminalView)).terminal;
+    first.write('retained screen output');
     await tester.tap(find.text('Second'));
     await tester.pump(const Duration(milliseconds: 100));
     final terminal = tester.widget<TerminalView>(find.byType(TerminalView));
@@ -94,6 +97,12 @@ void main() {
     await tester.pump();
     expect(writes.single['sessionId'], 'Second');
     expect(writes.single['bytes'], [3]);
+    await tester.tap(find.text('First'));
+    await tester.pump();
+    final restored =
+        tester.widget<TerminalView>(find.byType(TerminalView)).terminal;
+    expect(restored, same(first));
+    expect(restored.buffer.getText(), contains('retained screen output'));
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });

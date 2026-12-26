@@ -1,0 +1,7 @@
+# Terminal performance
+
+The broker polls its master and Android process pipes. It uses a bounded 4 KiB input frame and 32 KiB relay buffer. Output drains on background workers into each Kotlin session’s byte ring. Android sends coalesced availability events on a dedicated channel. Flutter pulls 32 KiB binary batches and yields between pulls while keeping its word-wrapped terminal buffer bounded. Input uses a separate bounded queue. A writer stalled on the tty eventually exits with an I/O failure.
+
+The default ring retains 512 KiB per session and the default renderer retains 2,000 lines. A reader falling behind the ring sees a visible loss marker. Flutter rebuilds terminal state from the retained suffix. Replay can miss earlier mode, cursor, alternate-buffer or size changes, especially when a program repaints in place. Live tabs preserve renderer state. Private transcript persistence applies only to explicitly opted-in sessions. It uses the same bound and stores no renderer snapshot.
+
+The physical-device run streamed 528,399 bytes in 2.40 seconds, including launch and exit, while retaining 64 KiB. The fixture wrote in paced batches, so the observed rate reflects that workload. The managed loopback HTTP server answered seven sampled requests before output and seven during output. The median changed from 2.63 ms to 1.99 ms in that run. [Physical-device performance measurements](Device_Test_Results_V0.7.0.md)

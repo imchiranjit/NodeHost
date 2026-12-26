@@ -1,6 +1,6 @@
 # NodeHost — Android Node.js Server Manager
 
-NodeHost v0.6.0 imports trusted Node.js ZIPs and runs them on ARM64 Android. It includes a bundled Node.js runtime, npm, a native process-group supervisor and optional Cloudflare Tunnel hosting.
+NodeHost v0.7.0 imports trusted Node.js ZIPs and runs them on ARM64 Android. It includes a bundled Node.js runtime, npm, a native process-group supervisor and optional Cloudflare Tunnel hosting.
 
 - Browse project files, import and export with Android Documents, edit source in multiple tabs, and recover drafts, versions, and deleted files.
 - Search and filter projects, select multiple projects, and follow the outcome of each bulk start, stop or restart.
@@ -11,11 +11,17 @@ NodeHost v0.6.0 imports trusted Node.js ZIPs and runs them on ARM64 Android. It 
 - Open Monitoring for active process usage, device and UID network readings, storage analysis, charts, policies, alerts and Android Documents export. [Monitoring guide](docs/Resource_Monitoring.md)
 - Use Settings to verify APK runtime assets or rebuild the extracted npm bundle.
 
-See the [v0.6.0 architecture](docs/V0.6.0_Architecture.md), [v0.6.0 device results](docs/Device_Test_Results_V0.6.0.md), and [implementation status](docs/Implementation_Status.md). Earlier releases cover the [package manager](docs/Package_Manager.md), [file manager](docs/File_Manager.md), and [code editor](docs/Code_Editor.md).
+See the [v0.7.0 device results](docs/Device_Test_Results_V0.7.0.md), [v0.6.0 architecture](docs/V0.6.0_Architecture.md), [v0.6.0 device results](docs/Device_Test_Results_V0.6.0.md), and [implementation status](docs/Implementation_Status.md). Earlier releases cover the [package manager](docs/Package_Manager.md), [file manager](docs/File_Manager.md), and [code editor](docs/Code_Editor.md).
+
+## Interactive terminal
+
+Open **Terminal** from the dashboard, file manager, editor, or package manager. NodeHost provides an Android PTY, project and general shells, the bundled Node.js REPL, explicit npm commands, and independently managed tabs. Terminal commands have access to files available to NodeHost's Android UID. History and transcript persistence require opt-in.
+
+[Terminal guide](docs/Interactive_Terminal.md) · [Terminal security](docs/Terminal_Security.md) · [Terminal architecture](docs/V0.7.0_Architecture.md)
 
 ## Build environment
 
-Use Linux, a full JDK, Flutter, Android SDK Platform 35 with build tools, and an Android NDK with ARM64 clang. The v0.4.0 build used Flutter 3.50.4, Dart 3.14.4 and the Android Studio JDK. Java and Kotlin bytecode target Java 17. Initial minSdk 29, ARM64 only. Use the Gradle wrapper and the AGP, Kotlin and Room versions pinned in the Android build files.
+Use Linux, a full JDK, Flutter, Android SDK Platform 35 with build tools, and an Android NDK with ARM64 clang. The v0.4.0 build used Flutter 3.50.4, Dart 3.14.4 and the Android Studio JDK. Java and Kotlin bytecode target Java 17. Initial minSdk 29, ARM64 only. Use the Gradle wrapper and the AGP, Kotlin and Room versions pinned in the Android build files. Gradle builds the terminal executables with NDK 28.2.13676358 installed under the Android SDK.
 
 From this directory:
 

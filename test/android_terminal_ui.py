@@ -2,6 +2,7 @@
 import re
 import shlex
 import subprocess
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -61,12 +62,13 @@ def main():
         cmd(f"echo $$ > {filename}")
         def data():
             value = shell("run-as", PACKAGE, "cat", path, check=False)
-            return value if re.fullmatch(r"\d+(?:\n\d+ \d+)*", value) else None
+            return value if re.fullmatch(r"\d+(?:\n\d+(?: \d+)?)*", value) else None
         first = wait("Software keyboard did not deliver shell input", data)
         cmd(f"stty size >> {filename}")
         portrait = wait("Portrait PTY size unavailable", lambda: (data() or "").splitlines()[1:] or None)
         cmd("printf '\\033[32mNodeHost-terminal-fixture\\033[0m\\n'")
         cmd(r"printf '\303'; sleep 0.2; printf '\251 \346\274\242 \360\237\220\210\n'")
+        time.sleep(0.5)
         capture("portrait-ime")
         shell("input", "keyevent", "KEYCODE_BACK")
         shell("wm", "user-rotation", "lock", "1")
@@ -96,6 +98,12 @@ def main():
         wait("Interrupted status unavailable after force-stop", lambda: visible("Interrupted"), 20)
         assert not visible("Running")
         print("Force-stop restored recent metadata as interrupted")
+    except Exception:
+        if activity_identity():
+            capture("failed-ui-state")
+            print("Visible app labels:", [ui_tools.label(node) for node in ui()
+                if node.get("package") == PACKAGE and ui_tools.label(node)])
+        raise
     finally:
         shell("run-as", PACKAGE, "rm", "-f", path, check=False)
         if rotation != "null":

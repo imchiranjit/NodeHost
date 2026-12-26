@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- Added an Android PTY for interactive shell, Node.js REPL, npm, and direct JavaScript sessions.
+- Added terminal tabs, keyboard controls, size updates, scrollback, and optional private history and transcripts.
+- Integrated project files, editor actions, npm presets, foreground hosting, and generation-scoped metrics.
+
+
 ## 0.6.0
 
 - Added per-process resource monitoring, Android system and UID network readings, storage analysis and connector metrics.
