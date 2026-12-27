@@ -10,10 +10,12 @@ cd cache
 root=$(mktemp -d "$PWD/git-cli-proof.XXXXXX")
 trap 'rm -rf "$root"' EXIT
 mkdir "$root/bin" "$root/hooks" "$root/work"
-ln -s "$native/libgit_exec.so" "$root/bin/git"
+for command in git git-upload-pack git-receive-pack; do
+  ln -s "$native/libgit_exec.so" "$root/bin/$command"
+done
 ln -s "$native/libgit_remote_https.so" "$root/bin/git-remote-https"
 export HOME="$root" PATH="$root/bin:/system/bin" GIT_EXEC_PATH="$root/bin"
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=https:file
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TEMPLATE_DIR= GIT_ALLOW_PROTOCOL=https:file
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$root/hooks"
 git version --build-options
 git init --bare --template= --initial-branch=main "$root/bare.git"

@@ -52,10 +52,14 @@ internal class GitRuntime(private val context: Context) {
         return git
     }
 
-    fun linkCommands(bin: File) {
+    fun linkCommands(bin: File, localTransport: Boolean = false) {
         executable()
         Files.createSymbolicLink(File(bin, "git").toPath(), git.toPath())
         Files.createSymbolicLink(File(bin, "git-remote-https").toPath(), https.toPath())
+        if (localTransport) {
+            Files.createSymbolicLink(File(bin, "git-upload-pack").toPath(), git.toPath())
+            Files.createSymbolicLink(File(bin, "git-receive-pack").toPath(), git.toPath())
+        }
     }
 
     fun transportEnvironment(bin: File) = mapOf(

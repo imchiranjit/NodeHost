@@ -141,15 +141,25 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
     final reconcile = eventCursor.needsSnapshot(event);
     if (event['projectId'] != api.id && !reconcile) return;
     if (reconcile ||
-        const {'file.modified', 'file.deleted', 'file.moved', 'file.renamed'}
-            .contains(type)) {
+        const {
+          'file.modified',
+          'file.deleted',
+          'file.moved',
+          'file.renamed',
+          'git.statusChanged'
+        }.contains(type)) {
       final payload = NodeHost.map(event['payload'] ?? {});
       final paths =
           (payload['paths'] as List?)?.whereType<String>().toList() ?? [];
-      checkDisk(paths: paths, all: payload['truncated'] == true || reconcile);
+      checkDisk(
+          paths: paths,
+          all: payload['truncated'] == true ||
+              reconcile ||
+              type == 'git.statusChanged');
     }
     if (reconcile ||
         type == 'git.repositoryChanged' ||
+        type == 'git.statusChanged' ||
         type == 'file.modified' ||
         type == 'file.deleted' ||
         type == 'file.renamed') {

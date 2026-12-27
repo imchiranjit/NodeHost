@@ -25,6 +25,7 @@ internal class TerminalManager(
     private val canMutate: (String) -> Unit,
     private val fingerprint: (String) -> Map<String, String>,
     private val reconcile: (String, Set<String>) -> Unit,
+    private val sourceActivity: (String) -> Unit,
     private val changed: () -> Unit,
 ) {
     private val backend = TerminalRuntime(context, runtime)
@@ -34,6 +35,7 @@ internal class TerminalManager(
     private val prefs = TerminalPreferences(context, File(root, "transcripts"))
     private val io = Executors.newFixedThreadPool(19)
     private val pathChanges = mutableMapOf<String, Map<String, String>>()
+    private val pendingSourceEvents = mutableSetOf<String>()
     private var lastCheck = 0L
     private var pendingCheck = false
     private val sessionHistory = mutableMapOf<String, MutableList<String>>()
@@ -294,13 +296,25 @@ internal class TerminalManager(
         io.execute {
             runCatching { ProjectPathResolver.deleteTree(File(temporary, session.id)) }
         }
-        session.project?.let { refresh(it) }
+        session.project?.let {
+            refresh(it)
+            reportSourceActivity(it)
+        }
         persist()
     }
 
     private fun write(session: TerminalSession, bytes: ByteArray) {
         check(session.state == TerminalState.RUNNING) { "TERMINAL_SESSION_EXITED: The terminal is not accepting input." }
         session.queue('I'.code, bytes)
+        if (bytes.any { it == '\n'.code.toByte() || it == '\r'.code.toByte() })
+            session.project?.let(::reportSourceActivity)
+    }
+
+    private fun reportSourceActivity(project: String) {
+        if (!pendingSourceEvents.add(project)) return
+        work.schedule({
+            if (pendingSourceEvents.remove(project)) sourceActivity(project)
+        }, 1200, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
     fun closeAll() { sessions.values.filter { it.active }.forEach(::close) }
@@ -311,6 +325,7 @@ internal class TerminalManager(
     fun removeProject(project: String) {
         loadRecent()
         sessions.values.filter { it.project == project }.map { it.id }.forEach(::forget)
+        pendingSourceEvents.remove(project)
         prefs.saveHistory(project, emptyList())
         persist()
     }

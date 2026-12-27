@@ -74,6 +74,8 @@ class Manager(private val ctx: Context) {
         }, ::terminalManifestFingerprint, { id, paths ->
             if (!packages.reserved(id)) reconcileSourceChange(id, paths)
             monitoring.invalidateStorage()
+        }, { id ->
+            if (File(source(id), ".git").exists()) events.emit("git.statusChanged", id)
         }, terminalEvents::notifyChanged)
 
     internal val git = GitManager(ctx, base, launcher, store.git(), projects, events, work, object : GitProjectLifecycle {

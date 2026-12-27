@@ -117,6 +117,7 @@ class TunnelSmoke : Instrumentation() {
                     }
                 }
                 "advanced" -> AdvancedSmoke(this, manager).run()
+                "local-hosting" -> runSmoke(public = false)
                 "files" -> FileSmoke(this, manager, fixture("basic", "server.js", 19310)).run()
                 "files-ui-create" -> {
                     val id = fixture("basic", "server.js", 19311)
@@ -161,8 +162,8 @@ class TunnelSmoke : Instrumentation() {
         finish(if (failure == null) Activity.RESULT_OK else Activity.RESULT_CANCELED, report)
     }
 
-    private fun runSmoke() {
-        check(args.getString("public") == "authorized-fixtures") { "Explicit fixture exposure authorization is required." }
+    private fun runSmoke(public: Boolean = true) {
+        if (public) check(args.getString("public") == "authorized-fixtures") { "Explicit fixture exposure authorization is required." }
         check(task { manager.tunnels.runtimeInfo().getValue("available") } == true)
         val basic = fixture("basic", "server.js", 19300)
         val esm = fixture("esm", "index.mjs", 19301)
@@ -181,6 +182,7 @@ class TunnelSmoke : Instrumentation() {
         val expressBody = local(19302)
         check(local(19301).getInt("port") == 19301)
         signal("local_commonjs_esm_express")
+        if (!public) return
 
         val refused = task { runCatching { manager.tunnels.start(basic, false) }.isFailure }
         check(refused && tunnel(basic)["publicUrl"] == null)

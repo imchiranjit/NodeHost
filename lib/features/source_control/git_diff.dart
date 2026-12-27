@@ -28,6 +28,9 @@ class _GitDiffScreenState extends State<GitDiffScreen> {
   final scroll = ScrollController();
   List<_DiffLine> lines = [];
   final offsets = <String, int>{};
+  final comparisonOffsets = <int, int>{};
+  final comparison = <(_DiffLine?, _DiffLine?, _DiffLine?)>[];
+  bool sideBySide = false;
   String? captured;
   static final hunk = RegExp(r'^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@');
 
@@ -35,6 +38,8 @@ class _GitDiffScreenState extends State<GitDiffScreen> {
     if (text == captured) return;
     captured = text;
     offsets.clear();
+    comparisonOffsets.clear();
+    comparison.clear();
     final raw = text.split('\n');
     var left = 0, right = 0;
     var inside = false;
@@ -57,6 +62,81 @@ class _GitDiffScreenState extends State<GitDiffScreen> {
       }
       return _DiffLine(line, null, null, 0);
     });
+  }
+
+  void buildComparison() {
+    if (comparison.isNotEmpty) return;
+    for (var index = 0; index < lines.length;) {
+      comparisonOffsets[index] = comparison.length;
+      final line = lines[index];
+      if (line.kind == 0) {
+        comparison
+            .add(line.old == null ? (null, null, line) : (line, line, null));
+        index++;
+        continue;
+      }
+      final removed = <_DiffLine>[];
+      final added = <_DiffLine>[];
+      while (index < lines.length && lines[index].kind != 0) {
+        final changed = lines[index++];
+        (changed.kind < 0 ? removed : added).add(changed);
+      }
+      final count =
+          removed.length > added.length ? removed.length : added.length;
+      for (var row = 0; row < count; row++) {
+        comparison.add((
+          row < removed.length ? removed[row] : null,
+          row < added.length ? added[row] : null,
+          null
+        ));
+      }
+    }
+  }
+
+  Widget lineRow(BuildContext context, _DiffLine? line, double font,
+      {bool? left}) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final kind = line?.kind ?? 0;
+    final String content = line == null
+        ? ''
+        : left == null
+            ? line.text
+            : line.text.substring(1);
+    final numbers = left == null
+        ? [line?.old, line?.current]
+        : [left ? line?.old : line?.current];
+    return ColoredBox(
+      color: switch (kind) {
+        1 => colors.secondaryContainer,
+        -1 => colors.errorContainer,
+        _ => colors.surface,
+      },
+      child: Row(children: [
+        for (final number in numbers)
+          SizedBox(
+              width: font * 3.2,
+              child: Text(number?.toString() ?? '',
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  style: theme.textTheme.labelSmall)),
+        Expanded(
+          child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Text(content,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 13,
+                      color: switch (kind) {
+                        1 => colors.onSecondaryContainer,
+                        -1 => colors.onErrorContainer,
+                        _ => colors.onSurface,
+                      }))),
+        ),
+      ]),
+    );
   }
 
   @override
@@ -95,57 +175,48 @@ class _GitDiffScreenState extends State<GitDiffScreen> {
           if (text.isEmpty) return const Center(child: Text('No changes'));
           parse(text);
           return LayoutBuilder(builder: (context, constraints) {
-            final theme = Theme.of(context);
+            final wide = constraints.maxWidth >= 840;
+            final compare = wide && sideBySide;
+            if (compare) buildComparison();
             final font = MediaQuery.textScalerOf(context).scale(13);
             final lineHeight = font * 1.6 + 3;
             final pane = ListView.builder(
               controller: scroll,
               itemExtent: lineHeight,
-              itemCount: lines.length,
+              itemCount: compare ? comparison.length : lines.length,
               itemBuilder: (context, index) {
-                final line = lines[index];
-                final colors = theme.colorScheme;
-                return ColoredBox(
-                  color: switch (line.kind) {
-                    1 => colors.secondaryContainer,
-                    -1 => colors.errorContainer,
-                    _ => colors.surface,
-                  },
-                  child: Row(children: [
-                    for (final number in [line.old, line.current])
-                      SizedBox(
-                          width: font * 3.2,
-                          child: Text(number?.toString() ?? '',
-                              textAlign: TextAlign.center,
-                              maxLines: 1,
-                              style: theme.textTheme.labelSmall)),
-                    Expanded(
-                        child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Text(line.text,
-                          maxLines: 1,
-                          softWrap: false,
-                          style: TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 13,
-                              color: switch (line.kind) {
-                                1 => colors.onSecondaryContainer,
-                                -1 => colors.onErrorContainer,
-                                _ => colors.onSurface,
-                              })),
-                    )),
-                  ]),
-                );
+                if (!compare) return lineRow(context, lines[index], font);
+                final (old, current, header) = comparison[index];
+                if (header != null) return lineRow(context, header, font);
+                return Row(children: [
+                  Expanded(child: lineRow(context, old, font, left: true)),
+                  const VerticalDivider(width: 1),
+                  Expanded(child: lineRow(context, current, font, left: false)),
+                ]);
               },
             );
             void go(int index) {
               if (scroll.hasClients) {
-                scroll.jumpTo((index * lineHeight)
+                final target = compare ? comparisonOffsets[index] ?? 0 : index;
+                scroll.jumpTo((target * lineHeight)
                     .clamp(0.0, scroll.position.maxScrollExtent));
               }
             }
 
             return Column(children: [
+              if (wide)
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Unified')),
+                      ButtonSegment(value: true, label: Text('Side by side')),
+                    ],
+                    selected: {sideBySide},
+                    onSelectionChanged: (value) =>
+                        setState(() => sideBySide = value.single),
+                  ),
+                ),
               if (data['truncated'] == true)
                 const Padding(
                     padding: EdgeInsets.all(12),

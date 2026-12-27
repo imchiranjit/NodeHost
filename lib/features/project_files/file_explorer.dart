@@ -73,6 +73,7 @@ class _FileExplorerState extends State<FileExplorer> {
           'file.moved',
           'file.renamed',
           'git.repositoryChanged',
+          'git.statusChanged',
           'package.manifestChanged',
           'snapshot.required'
         }.contains(type)) {

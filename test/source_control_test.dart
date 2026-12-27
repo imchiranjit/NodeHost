@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nodehost/features/source_control/source_control_screen.dart';
+import 'package:nodehost/features/source_control/git_diff.dart';
+import 'package:nodehost/features/source_control/git_api.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -100,5 +102,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls.where((call) => call.method == 'git.init'), isEmpty);
     await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets(
+      'wide diff pairs removals and additions without losing either side',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 660));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    messenger.setMockMethodCallHandler(
+        control,
+        (_) async => {
+              'text':
+                  '@@ -10,2 +10,2 @@\n stable\n-previous value\n+updated value\n',
+            });
+    await tester.pumpWidget(const MaterialApp(
+        home: GitDiffScreen(
+      api: GitApi('fixture'),
+      title: 'Diff',
+      args: {'mode': 'staged'},
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('-previous value'), findsOneWidget);
+    await tester.tap(find.text('Side by side'));
+    await tester.pump();
+    expect(find.text('previous value'), findsOneWidget);
+    expect(find.text('updated value'), findsOneWidget);
+    expect(find.text('stable'), findsNWidgets(2));
   });
 }

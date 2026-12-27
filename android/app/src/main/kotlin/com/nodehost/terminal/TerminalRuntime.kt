@@ -41,7 +41,7 @@ internal class TerminalRuntime(private val context: Context, private val runtime
         Files.createSymbolicLink(File(bin, "node").toPath(), runtime.node.toPath())
         Files.createSymbolicLink(File(bin, "npm").toPath(), npmCommand.toPath())
         val shellGit = session.type in setOf(TerminalType.PROJECT_SHELL, TerminalType.GENERAL_SHELL) && git.available
-        if (shellGit) git.linkCommands(bin)
+        if (shellGit) git.linkCommands(bin, localTransport = true)
         val command = when (session.type) {
             TerminalType.PROJECT_SHELL, TerminalType.GENERAL_SHELL -> listOf(shell.path, "-i")
             TerminalType.NODE_REPL -> listOf(runtime.node.path, "-i")

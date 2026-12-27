@@ -43,6 +43,7 @@ class _SourceControlScreenState extends State<SourceControlScreen>
       if (missed ||
           event['projectId'] == api.projectId &&
               (type.startsWith('git.repository') ||
+                  type == 'git.statusChanged' ||
                   type.startsWith('file.') ||
                   type.startsWith('package.') ||
                   type.startsWith('dependency.'))) {

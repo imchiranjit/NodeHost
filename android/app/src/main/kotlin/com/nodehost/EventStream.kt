@@ -71,6 +71,6 @@ class EventStream {
         batch.forEach { destination?.success(it) }
     }
     private companion object {
-        val lowPriority = setOf("monitoring.sampleBatch", "monitoring.storageProgress", "git.operationProgress")
+        val lowPriority = setOf("monitoring.sampleBatch", "monitoring.storageProgress", "git.operationProgress", "git.statusChanged")
     }
 }
