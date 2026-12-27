@@ -17,3 +17,5 @@ android/app/src/main/assets/runtime/cloudflared/
 
 # Generated Git runtime licenses and version metadata
 android/app/src/main/assets/runtime/git/
+android/app/src/main/assets/runtime/media/licenses/
+android/app/src/main/assets/runtime/media/manifest.json

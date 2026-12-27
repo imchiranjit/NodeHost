@@ -25,6 +25,14 @@ with ZipFile(sys.argv[1]) as apk:
                     "asset/runtime/git/versions.txt"} <= git["files"].keys()
             assert not (expected_files.keys() & git["files"].keys())
             expected_files = {**expected_files, **git["files"]}
+    if "assets/nodehost-media.json" in apk.namelist():
+        media = json.loads(apk.read("assets/nodehost-media.json"))
+        assert media["format"] == 1
+        if any(key.startswith("native/") for key in media["files"]):
+            assert {"native/libffmpeg_exec.so", "native/libffprobe_exec.so",
+                    "asset/runtime/media/manifest.json"} <= media["files"].keys()
+        assert not (expected_files.keys() & media["files"].keys())
+        expected_files = {**expected_files, **media["files"]}
     manifest_paths = {}
     for relative, expected in expected_files.items():
         category, path = relative.split("/", 1)

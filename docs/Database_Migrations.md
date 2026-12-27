@@ -33,3 +33,8 @@ Creates monitor_points and monitor_alerts. Existing tables and data are preserve
 ## Schema 8 to 9
 
 Creates `git_operations` and `git_credentials`. Operation records use a project foreign key with cascade deletion when a project is associated. Clone preparation can have a null project ID. The coordinator retains 100 operation records per project or staging scope and reconciles interrupted jobs when Source Control opens. Scoped credentials are encrypted using the existing Keystore key. Git objects, refs, index entries, authors and worktrees remain in Git storage. Existing project, package, monitoring, environment and terminal data retain their existing storage.
+
+
+## Schema 9 to 10
+
+Creates `media_jobs` and `media_inputs`. The job table records operation settings, timestamps, result categories and relative output references. The input table records the filename, size and import time of app-private files. Existing tables and credentials require no data rewrite. A job may retain a historical project ID after the project is removed. On opening Media Tools after process death, queued and running jobs transition to interrupted. Media files stay in app-private storage.

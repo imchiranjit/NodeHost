@@ -121,11 +121,13 @@ internal class NpmCommandExecutor(
             }
             val bin = File(work, "bin").apply { mkdir() }
             Files.createSymbolicLink(File(bin, "node").toPath(), runtime.node.toPath())
+            runtime.media.linkCommands(bin)
             val temp = File(work, "tmp").apply { mkdir() }
             val builder = ProcessBuilder(argv).directory(directory)
             builder.environment().apply {
                 clear()
                 put("PATH", "${bin.path}:/system/bin")
+                putAll(runtime.media.environment())
                 put("HOME", work.path)
                 put("TMPDIR", temp.path)
                 put("GIT_CONFIG_NOSYSTEM", "1")

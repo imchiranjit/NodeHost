@@ -83,7 +83,11 @@ class HostingService : Service() {
             .setAction("STOP_TERMINALS"), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("NodeHost hosting").setContentText("${counts.servers} servers · ${counts.tunnels} tunnels · ${counts.npmJobs} npm jobs · ${counts.terminals} terminals")
+            .setContentTitle("NodeHost hosting").setContentText(buildString {
+                append("${counts.servers} servers · ${counts.tunnels} tunnels · ${counts.npmJobs} npm jobs · ${counts.terminals} terminals")
+                if (counts.mediaJobs > 0) append(" · ${counts.mediaJobs} media jobs")
+                if (counts.servingMedia) append(" · Media serving")
+            })
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, "Stop all", stop).build())
             .apply {

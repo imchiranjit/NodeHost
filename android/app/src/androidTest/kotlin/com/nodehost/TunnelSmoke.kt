@@ -31,6 +31,11 @@ class TunnelSmoke : Instrumentation() {
         try {
             manager = Manager.get(targetContext)
             when (args.getString("suite")) {
+                "media" -> {
+                    val id = fixture("basic", "server.js", 19512)
+                    val results = MediaSmoke(this, manager, id, 19512).run(args.getString("keepOutputs") == "true")
+                    report.putString("media", JSONObject(results).toString())
+                }
                 "git" -> {
                     val id = fixture("basic", "server.js", 19501)
                     report.putString("git", GitSmoke(targetContext, manager, id).run(args.getString("network") == "public", args.getString("cancelUrl")))

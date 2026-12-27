@@ -40,6 +40,7 @@ internal class TerminalRuntime(private val context: Context, private val runtime
         val bin = File(temp, "bin").apply { check(mkdir()) }
         Files.createSymbolicLink(File(bin, "node").toPath(), runtime.node.toPath())
         Files.createSymbolicLink(File(bin, "npm").toPath(), npmCommand.toPath())
+        runtime.media.linkCommands(bin)
         val shellGit = session.type in setOf(TerminalType.PROJECT_SHELL, TerminalType.GENERAL_SHELL) && git.available
         if (shellGit) git.linkCommands(bin, localTransport = true)
         val command = when (session.type) {
@@ -71,6 +72,7 @@ internal class TerminalRuntime(private val context: Context, private val runtime
                 putAll(git.transportEnvironment(bin))
                 put("GIT_ALLOW_PROTOCOL", "https:file")
             }
+            putAll(runtime.media.environment())
             session.project?.let { put("NODEHOST_PROJECT_ID", it) }
         }
         if (session.stopRequested) throw TerminalLaunchCancelled()

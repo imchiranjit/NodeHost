@@ -41,6 +41,7 @@ class Manager(private val ctx: Context) {
     private val errors = mutableMapOf<String, String>()
     val settings = HostingSettings(ctx)
     val events = EventStream()
+    internal val media by lazy { com.nodehost.media.MediaManager(ctx, File(base, "media"), store.media(), runtimeManager, events, ::source) }
     private val bulk = BulkOperations(events)
     private val fileCommands = FileCommands(ctx, events, runtime)
     private val fileWorker = Executors.newSingleThreadExecutor()
@@ -325,14 +326,16 @@ class Manager(private val ctx: Context) {
         val tmp = File(folder(id), "tmp").apply { mkdirs() }
         val home = File(folder(id), "home").apply { mkdirs() }
         val pb = ProcessBuilder(args).directory(launchConfig.directory)
-        val commandPath = if (launchConfig.usesNpm) {
+        val commandPath = if (launchConfig.usesNpm || runtimeManager.media.available) {
             val bin = File(base, "commands").apply { mkdirs() }
+            check(bin.canonicalFile == bin.absoluteFile && bin.isDirectory)
             val node = File(bin, "node").toPath()
             val expected = runtime.toPath()
             if (!java.nio.file.Files.isSymbolicLink(node) || java.nio.file.Files.readSymbolicLink(node) != expected) {
                 java.nio.file.Files.deleteIfExists(node)
                 java.nio.file.Files.createSymbolicLink(node, expected)
             }
+            runtimeManager.media.linkCommands(bin)
             bin.absolutePath + ":/system/bin"
         } else "/system/bin"
         val variables = environment.load(id)
@@ -359,6 +362,7 @@ class Manager(private val ctx: Context) {
                 "PORT" to port.toString(), "HOST" to cfg.getString("host"),
                 "npm_config_cache" to File(home, "npm-cache").absolutePath, "NODE_ENV" to "production"))
             putAll(variables)
+            putAll(runtimeManager.media.environment())
             put("NODEHOST_REPORT_LAUNCHER_PID", "1")
             val extra = buildList {
                 if (heapLimit != null) add("--max-old-space-size=$heapLimit")
@@ -544,6 +548,7 @@ class Manager(private val ctx: Context) {
         terminal.closeAll()
         packages.cancelAll()
         tunnels.stopAll()
+        media.stopAll()
         (runs.keys + retries.keys).toList().forEach { stop(it) }
     }
     private fun transition(id: String, state: ServerState) {
@@ -556,13 +561,14 @@ class Manager(private val ctx: Context) {
         ))
     }
 
-    internal data class HostingStatus(val servers: Int, val tunnels: Int, val npmJobs: Int, val active: Int, val terminals: Int)
+    internal data class HostingStatus(val servers: Int, val tunnels: Int, val npmJobs: Int, val active: Int, val terminals: Int,
+                                      val mediaJobs: Int = 0, val servingMedia: Boolean = false)
     internal fun hostingStatus() = HostingStatus(runs.values.count { it.process.isAlive },
         tunnels.activeCount(), packages.activeCount(), activeCount() -
-            (if (terminal.keepInBackground()) 0 else terminal.activeCount()), terminal.activeCount())
+            (if (terminal.keepInBackground()) 0 else terminal.activeCount()), terminal.activeCount(), media.count(), media.isServing())
 
     fun activeCount() = runs.size + retries.size + bulk.active().size + packages.activeCount() +
-        terminal.activeCount() + git.activeCount() + (if (maintenance) 1 else 0)
+        terminal.activeCount() + git.activeCount() + media.count() + (if (media.isServing()) 1 else 0) + (if (maintenance) 1 else 0)
     private fun tick() {
         tunnels.tick()
         val now = SystemClock.elapsedRealtime()
@@ -614,7 +620,7 @@ class Manager(private val ctx: Context) {
         terminal.tick(now)
         tickFileRestarts(now)
         tickBulk(now)
-        monitoring.tick(now, runs.isNotEmpty() || tunnels.activeCount() > 0 || packages.activeCount() > 0 || terminal.activeCount() > 0 || git.activeCount() > 0) {
+        monitoring.tick(now, runs.isNotEmpty() || tunnels.activeCount() > 0 || packages.activeCount() > 0 || terminal.activeCount() > 0 || git.activeCount() > 0 || media.count() > 0) {
             val targets = runs.map { (id, run) ->
                 ProcessTarget(run.observed, id, states[id].name, run.probeResult?.elapsedMs?.takeIf { run.probeResult?.error == null },
                     run.healthObservedAt?.let { now - it })
@@ -622,7 +628,7 @@ class Manager(private val ctx: Context) {
             val names = targets.map { it.owned.project }.distinct().associateWith { id ->
                 runCatching { config(id).optString("name", id) }.getOrDefault(id)
             }
-            targets.map { it.copy(name = names.getValue(it.owned.project)) } + terminal.targets() + git.targets()
+            targets.map { it.copy(name = names.getValue(it.owned.project)) } + terminal.targets() + git.targets() + media.targets()
         }
     }
 

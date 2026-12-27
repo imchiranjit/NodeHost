@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+- Added Android ARM64 FFmpeg and FFprobe 8.0.3, an independent runtime manifest, terminal commands, and managed Node.js and npm subprocess resolution.
+- Added supervised inspection, conversion, stream copy, audio and subtitle processing, thumbnails and WebVTT sprites.
+- Added HLS VOD and static MPEG-DASH with multiple video representations, alternate audio, manifest validation, Android Documents export and loopback-first media serving.
+- Added Room 9 → 10 media persistence. The previous project configurations, source hashes, npm extraction and native runtime hashes survived the in-place device upgrade.
+- See the [device acceptance report](docs/Device_Test_Results_V0.9.0.md) for playback, measurements and remaining compatibility checks.
+
 ## 0.8.0
 
 - Added native Android Git, HTTPS repository import, local source control, history, diffs, branches, remote synchronization, merges and stash.
