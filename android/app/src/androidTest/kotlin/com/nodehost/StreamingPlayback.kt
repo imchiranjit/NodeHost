@@ -2,6 +2,7 @@ package com.nodehost
 
 import android.app.Instrumentation
 import android.graphics.SurfaceTexture
+import android.os.Handler
 import android.os.SystemClock
 import android.view.Surface
 import androidx.media3.common.C
@@ -10,6 +11,10 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.BandwidthMeter
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -73,6 +78,51 @@ internal class StreamingPlayback(private val instrument: Instrumentation) {
             return mapOf("firstFrameMs" to firstFrameMs, "initialHeight" to initialHeight,
                 "manualSwitchHeight" to overrideHeight, "audioTracks" to audioCount, "textTracks" to textCount,
                 "seekMs" to 4000)
+        } finally {
+            instrument.runOnMainSync {
+                player.release()
+                surface.release()
+                texture.release()
+            }
+        }
+    }
+
+    fun verifyAutomatic(url: String, dash: Boolean): Map<String, Any> {
+        val bandwidth = object : BandwidthMeter {
+            @Volatile var estimate = 160_000L
+            override fun getBitrateEstimate() = estimate
+            override fun getTransferListener(): androidx.media3.datasource.TransferListener? = null
+            override fun addEventListener(handler: Handler, eventListener: BandwidthMeter.EventListener) = Unit
+            override fun removeEventListener(eventListener: BandwidthMeter.EventListener) = Unit
+        }
+        lateinit var player: ExoPlayer
+        lateinit var texture: SurfaceTexture
+        lateinit var surface: Surface
+        val failure = AtomicReference<Throwable?>()
+        instrument.runOnMainSync {
+            texture = SurfaceTexture(0)
+            surface = Surface(texture)
+            val selector = DefaultTrackSelector(instrument.targetContext, AdaptiveTrackSelection.Factory(0, 2400, 2400, 1f))
+            val control = DefaultLoadControl.Builder().setBufferDurationsMs(350, 2000, 150, 200).build()
+            player = ExoPlayer.Builder(instrument.targetContext).setBandwidthMeter(bandwidth)
+                .setTrackSelector(selector).setLoadControl(control).build()
+            player.setVideoSurface(surface)
+            player.addListener(object : Player.Listener {
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) { failure.set(error) }
+            })
+            player.setMediaItem(MediaItem.Builder().setUri(url)
+                .setMimeType(if (dash) MimeTypes.APPLICATION_MPD else MimeTypes.APPLICATION_M3U8).build())
+            player.prepare()
+            player.play()
+        }
+        try {
+            await("automatic 96p start", failure) { player.videoSize.height == 96 && player.currentPosition > 20 }
+            bandwidth.estimate = 8_000_000
+            await("automatic switch to 180p", failure) {
+                player.videoSize.height == 180 && player.isPlaying && player.currentPosition < 8000
+            }
+            return mapOf("initialHeight" to 96, "automaticSwitchHeight" to 180,
+                "controlledBandwidthEstimate" to true)
         } finally {
             instrument.runOnMainSync {
                 player.release()

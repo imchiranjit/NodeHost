@@ -1,12 +1,16 @@
 package com.nodehost
 
 import android.app.Instrumentation
+import android.content.ContentValues
+import android.net.Uri
 import android.os.SystemClock
+import android.provider.MediaStore
 import com.nodehost.media.MediaFailure
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.TimeUnit
 
@@ -16,7 +20,8 @@ internal class MediaSmoke(
     private val project: String,
     private val port: Int,
 ) {
-    private val root = File(instrument.targetContext.filesDir, "nodehost/projects/$project/source")
+    private val context = instrument.targetContext
+    private val root = File(context.filesDir, "nodehost/projects/$project/source")
     private val playback = StreamingPlayback(instrument)
     private val inputName = "media fixture 測試.mkv"
     private val input = mapOf("projectId" to project, "path" to inputName)
@@ -30,6 +35,7 @@ internal class MediaSmoke(
             check((caps["streamingMuxers"] as List<*>).containsAll(listOf("dash", "hls")))
             check(request("runtime.verify")["ok"] == true)
             timing("fixture") { fixture() }
+            documentRoundTrip()
             timing("nodeSubprocess") { nodeSubprocess() }
             val probe = timing("probe") { complete("probe") }
             val metadata = request("probe.result", mapOf("jobId" to probe))
@@ -67,9 +73,11 @@ internal class MediaSmoke(
             check(fetch(url.substringBeforeLast('/') + "/video0-00000.m4s", "bytes=0-31", "video/iso.segment").first == 206)
             check(fetch(url.substringBeforeLast('/') + "/%2E%2E/%2E%2E/databases/nodehost.db").first == 404)
             report["hlsPlayback"] = playback.verify(url, dash = false, expectedAudio = 2)
+            report["hlsAutomaticPlayback"] = playback.verifyAutomatic(url, dash = false)
             val mpd = request("serving.start", mapOf("jobId" to both, "format" to "dash"))["url"] as String
             check(fetch(mpd, mime = "application/dash+xml").second.contains("SegmentTimeline"))
             report["dashPlayback"] = playback.verify(mpd, dash = true, expectedAudio = 2)
+            report["dashAutomaticPlayback"] = playback.verifyAutomatic(mpd, dash = true)
             val subtitleUrl = request("serving.start", mapOf("jobId" to ts))["url"] as String
             report["hlsSubtitlePlayback"] = playback.verify(subtitleUrl, dash = false, expectedAudio = 1, subtitles = true)
             request("serving.stop")
@@ -132,6 +140,40 @@ internal class MediaSmoke(
             File(root, inputName).path).directory(root).redirectErrorStream(true).start()
         check(process.waitFor(30, TimeUnit.SECONDS)) { "Fixture generation timeout" }
         check(process.exitValue() == 0) { process.inputStream.bufferedReader().readText() }
+    }
+
+    private fun documentRoundTrip() {
+        val resolver = context.contentResolver
+        val sample = UUID.randomUUID().toString()
+        fun temporaryDocument(extension: String, mime: String): Uri = checkNotNull(
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "nodehost-media-$sample.$extension")
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }),
+        )
+        val source = temporaryDocument("mkv", "video/x-matroska")
+        var destination: Uri? = null
+        var inputId: String? = null
+        try {
+            checkNotNull(resolver.openOutputStream(source)).use { output ->
+                File(root, inputName).inputStream().use { it.copyTo(output) }
+            }
+            val imported = manager.media.importUris(listOf(source)).single()
+            inputId = imported["id"] as String
+            check(imported["bytes"] == File(root, inputName).length())
+            val id = (request("probe", mapOf("inputId" to inputId))["jobId"] as String).also(jobs::add)
+            check(ended(id)["state"] == "COMPLETED")
+            destination = temporaryDocument("json", "application/json")
+            manager.media.export(id, destination)
+            val content = checkNotNull(resolver.openInputStream(destination)).bufferedReader().use { it.readText() }
+            check(org.json.JSONObject(content).getJSONArray("streams").length() == 4)
+            report["contentUriImportExport"] = true
+        } finally {
+            inputId?.let { request("inputs.remove", mapOf("inputId" to it, "confirmed" to true)) }
+            destination?.let { resolver.delete(it, null, null) }
+            resolver.delete(source, null, null)
+        }
     }
 
     private fun nodeSubprocess() {

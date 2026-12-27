@@ -1,0 +1,7 @@
+# Media runtime licensing
+
+The FFmpeg 8.0.3 executables are configured for LGPL 2.1 or later. GPL, version-3-only and nonfree components are disabled. FFmpeg uses statically built FFmpeg libraries and Cisco's BSD-licensed OpenH264 2.7.0 source, with Android NDK C++ runtime and CPU feature code. Android supplies zlib. There are no bundled libx264, libx265, FDK AAC or OpenSSL dependencies. The APK includes the upstream FFmpeg and OpenH264 license texts and the relevant NDK notices in `assets/runtime/media/licenses/`. [FFmpeg licensing](https://www.ffmpeg.org/legal.html) · [OpenH264 source license](https://github.com/cisco/openh264/blob/v2.7.0/LICENSE)
+
+Before distributing the APK, provide the exact corresponding source and build scripts for the media executables, preserve notices, and satisfy the LGPL requirements for modification and relinking, including any required linkable material. The source pins, compiled configuration and toolchain details are recorded in the build manifest. Publish the compliance materials alongside the binaries. [FFmpeg redistribution guidance](https://www.ffmpeg.org/legal.html) · [Build instructions](FFmpeg_Android_Build.md)
+
+The APK uses a source-built OpenH264 library. Cisco's patent-license arrangement for its separately distributed binary does not cover this build. Determine any applicable H.264, AAC, HEVC and other patent obligations for the planned distribution and territories. [Cisco's OpenH264 FAQ](https://www.openh264.org/faq.html)

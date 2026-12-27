@@ -25,7 +25,7 @@ test -x "$ffmpeg" && test -x "$ffprobe"
 for list in buildconf formats encoders decoders filters protocols hwaccels; do
   "$ffmpeg" "-$list"
 done
-work=$(mktemp -d ./media-runtime-test.XXXXXX)
+work=$(mktemp -d "$(pwd)/media-runtime-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 mkdir hls dash

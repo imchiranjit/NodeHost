@@ -1,6 +1,6 @@
 # NodeHost — Android Node.js Server Manager
 
-NodeHost v0.7.0 imports trusted Node.js ZIPs and runs them on ARM64 Android. It includes a bundled Node.js runtime, npm, a native process-group supervisor and optional Cloudflare Tunnel hosting.
+NodeHost v0.9.0 runs trusted Node.js projects on ARM64 Android and includes native media tools. The APK bundles Node.js, npm, a native process-group supervisor, FFmpeg and FFprobe. Cloudflare Tunnel hosting remains optional.
 
 - Browse project files, import and export with Android Documents, edit source in multiple tabs, and recover drafts, versions, and deleted files.
 - Search and filter projects, select multiple projects, and follow the outcome of each bulk start, stop or restart.
@@ -14,6 +14,10 @@ NodeHost v0.7.0 imports trusted Node.js ZIPs and runs them on ARM64 Android. It 
 Open **Source Control** from a project to manage a local Git repository, review changes, synchronize an HTTPS remote, or preview a fast-forward deployment. **Add project** offers Git and GitHub imports alongside ZIP import. Native Git is also available in project terminals. [Git guide](docs/Git_Integration.md) · [GitHub authentication](docs/GitHub_Authentication.md) · [v0.8.0 verification](docs/Device_Test_Results_V0.8.0.md)
 
 See the [v0.7.0 device results](docs/Device_Test_Results_V0.7.0.md), [v0.6.0 architecture](docs/V0.6.0_Architecture.md), [v0.6.0 device results](docs/Device_Test_Results_V0.6.0.md), and [implementation status](docs/Implementation_Status.md). Earlier releases cover the [package manager](docs/Package_Manager.md), [file manager](docs/File_Manager.md), and [code editor](docs/Code_Editor.md).
+
+## Media Tools
+
+Inspect media, convert or remux files, extract audio and subtitles, generate thumbnails and sprites, and package HLS VOD or MPEG-DASH. Serve completed outputs on the device or explicitly enable LAN access. Managed Node.js projects inherit `FFMPEG_PATH` and `FFPROBE_PATH`. [Media Tools](docs/Media_Tools.md) · [Android FFmpeg build](docs/FFmpeg_Android_Build.md) · [Device acceptance](docs/Device_Test_Results_V0.9.0.md)
 
 ## Interactive terminal
 

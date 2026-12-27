@@ -1,5 +1,11 @@
 # NodeHost implementation status
 
+## Native media (0.9.0)
+
+NodeHost packages FFmpeg and FFprobe 8.0.3 for Android ARM64 with a separate integrity manifest. Media Tools provides inspection, supervised conversion, audio and text subtitle extraction, thumbnails, VOD HLS and static MPEG-DASH, validation, export and local serving. Android Media3 physically played both formats and switched video representations. Room 10 adds media metadata through a non-destructive migration.
+
+[Architecture](V0.9.0_Architecture.md) · [API](Media_API.md) · [Device acceptance and open checks](Device_Test_Results_V0.9.0.md)
+
 ## Source Control (0.8.0)
 
 NodeHost packages native Android Git and a separate Smart HTTPS helper for managed operations and project terminals. Source Control covers local workflows, HTTPS synchronization, GitHub discovery, merge and stash, and an explicitly authorized fast-forward deployment. Room 9 adds Git records through a non-destructive migration. The [device acceptance report](Device_Test_Results_V0.8.0.md) tracks observed results and remaining verification.
