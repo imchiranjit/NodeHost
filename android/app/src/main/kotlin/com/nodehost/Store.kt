@@ -14,6 +14,9 @@ import com.nodehost.monitoring.ResourceAlert
 import com.nodehost.packages.PackageDao
 import com.nodehost.packages.PackageHistoryRow
 import com.nodehost.packages.PackageSettingRow
+import com.nodehost.media.MediaDao
+import com.nodehost.media.MediaInputRow
+import com.nodehost.media.MediaJobRow
 
 @Entity(tableName = "projects")
 data class ProjectRow(@PrimaryKey val id: String, val configuration: String)
@@ -23,7 +26,7 @@ data class ProjectRow(@PrimaryKey val id: String, val configuration: String)
     @Upsert fun put(row: ProjectRow)
     @Query("DELETE FROM projects WHERE id = :id") fun remove(id: String)
 }
-@Database(entities = [ProjectRow::class, TunnelRow::class, ServerRunRow::class, ServerIntentRow::class, EnvironmentProfileRow::class, EnvironmentVariableRow::class, DependencyRow::class, PackageHistoryRow::class, PackageSettingRow::class, MetricPoint::class, ResourceAlert::class, GitOperationRow::class, GitCredentialRow::class], version = 9, exportSchema = false)
+@Database(entities = [ProjectRow::class, TunnelRow::class, ServerRunRow::class, ServerIntentRow::class, EnvironmentProfileRow::class, EnvironmentVariableRow::class, DependencyRow::class, PackageHistoryRow::class, PackageSettingRow::class, MetricPoint::class, ResourceAlert::class, GitOperationRow::class, GitCredentialRow::class, MediaJobRow::class, MediaInputRow::class], version = 10, exportSchema = false)
 abstract class Store : RoomDatabase() {
     abstract fun projects(): ProjectDao
     abstract fun tunnels(): TunnelDao
@@ -33,6 +36,7 @@ abstract class Store : RoomDatabase() {
     abstract fun packages(): PackageDao
     abstract fun monitoring(): MonitoringDao
     abstract fun git(): GitDao
+    abstract fun media(): MediaDao
 
     companion object {
         private val addTunnels = object : Migration(1, 2) {
@@ -101,7 +105,11 @@ abstract class Store : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) = GitDao.migrate(db)
         }
 
-        fun open(context: Context) = Room.databaseBuilder(context, Store::class.java, "nodehost.db").addMigrations(addTunnels, advancedManagement, encryptedEnvironments, dependencyStates, diagnosticPid, packageManagement, resourceMonitoring, sourceControl).build()
+        val nativeMedia = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) = MediaDao.migrate(db)
+        }
+
+        fun open(context: Context) = Room.databaseBuilder(context, Store::class.java, "nodehost.db").addMigrations(addTunnels, advancedManagement, encryptedEnvironments, dependencyStates, diagnosticPid, packageManagement, resourceMonitoring, sourceControl, nativeMedia).build()
     }
 }
 

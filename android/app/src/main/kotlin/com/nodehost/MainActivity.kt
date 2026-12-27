@@ -5,6 +5,9 @@ import com.nodehost.monitoring.MonitoringFailure
 import com.nodehost.packages.PackageFailure
 import com.nodehost.packages.PackageManager
 import com.nodehost.packages.PackageInspection
+import com.nodehost.media.MediaFailure
+import com.nodehost.media.MediaManager
+import com.nodehost.media.StremioCompatibility
 import android.app.Activity
 import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
@@ -26,6 +29,7 @@ class MainActivity : FlutterActivity() {
     private var terminalHandler: EventChannel.StreamHandler? = null
     private var picker: MethodChannel.Result? = null
     private var monitoringExport: Map<*, *>? = null
+    private var mediaExport: String? = null
     private var fileSelection: Pair<String, Boolean>? = null
     private data class FileGrant(val project: String, val uri: String, val write: Boolean, val expires: Long)
     private val fileGrants = ArrayDeque<FileGrant>()
@@ -64,6 +68,78 @@ class MainActivity : FlutterActivity() {
                 return@setMethodCallHandler
             }
             val args = call.arguments as? Map<*, *> ?: emptyMap<String,Any>()
+            if (call.method.startsWith("compatibility.stremio.")) {
+                val method = call.method.removePrefix("compatibility.stremio.")
+                respondMedia(result, runCatching { StremioCompatibility.request(method) })
+                return@setMethodCallHandler
+            }
+            if (call.method.startsWith("media.")) {
+                val method = call.method.removePrefix("media.")
+                when (method) {
+                    "inputs.pick" -> {
+                        if (picker != null) { result.error("BUSY", "Picker already open", null); return@setMethodCallHandler }
+                        picker = result
+                        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            type = "*/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        }, 45)
+                    }
+                    "outputs.export" -> {
+                        val id = args["jobId"] as? String
+                        if (id == null || picker != null) {
+                            result.error("MEDIA_INPUT_INVALID", "Choose a completed media job when the picker is closed.", null)
+                            return@setMethodCallHandler
+                        }
+                        picker = result
+                        mediaExport = id
+                        io.execute {
+                            val name = runCatching { manager.media.exportName(id) }
+                            runOnUiThread {
+                                name.fold({ title ->
+                                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                        type = when (title.substringAfterLast('.')) {
+                                            "zip" -> "application/zip"
+                                            "json" -> "application/json"
+                                            else -> "application/octet-stream"
+                                        }
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                        putExtra(Intent.EXTRA_TITLE, title)
+                                    }, 46)
+                                }) { failure ->
+                                    picker = null
+                                    mediaExport = null
+                                    respondMedia(result, Result.failure(failure))
+                                }
+                            }
+                        }
+                    }
+                    "serving.open" -> {
+                        io.execute {
+                            val url = manager.media.request("serving.status", emptyMap<String, Any>()) as? Map<*, *>
+                            val value = url?.get("url") as? String
+                            runOnUiThread {
+                                val opened = runCatching {
+                                    check(value != null)
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(value)))
+                                }.isSuccess
+                                if (opened) result.success(true)
+                                else result.error("MEDIA_OUTPUT_INVALID", "Start serving the output and install a compatible player.", null)
+                            }
+                        }
+                    }
+                    else -> {
+                        if (method in MediaManager.OPERATIONS || method in setOf("hls.generate", "dash.generate", "jobs.retry", "serving.start")) {
+                            if (runCatching { startForegroundService(Intent(this, HostingService::class.java)) }.isFailure) {
+                                result.error("SERVICE", "Android could not start the hosting service.", null)
+                                return@setMethodCallHandler
+                            }
+                        }
+                        io.execute { respondMedia(result, runCatching { manager.media.request(method, args) }) }
+                    }
+                }
+                return@setMethodCallHandler
+            }
             if (call.method.startsWith("git.") || call.method.startsWith("github.")) {
                 val method = call.method.removePrefix("git.")
                 if (method in setOf("clone", "fetch", "pull", "push", "deploy.execute")) {
@@ -496,9 +572,36 @@ class MainActivity : FlutterActivity() {
         return if (prefix.matches(Regex("[A-Z][A-Z0-9_]{2,40}"))) prefix
             else if (error is IllegalArgumentException) "INVALID_ARGUMENT" else "NODEHOST"
     }
+
+    private fun respondMedia(result: MethodChannel.Result, outcome: Result<Any?>) = runOnUiThread {
+        outcome.fold({ result.success(it.takeUnless { value -> value is Unit }) }) { failure ->
+            if (failure is MediaFailure) result.error(failure.code, failure.message, failure.exitCode)
+            else result.error("MEDIA_INPUT_INVALID", "The media request could not be completed. Check the file and its Android Documents permissions.", null)
+        }
+    }
     @Deprecated("Activity result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == 45 || requestCode == 46) {
+            val result = picker ?: return
+            picker = null
+            val output = mediaExport
+            mediaExport = null
+            if (resultCode != Activity.RESULT_OK) {
+                result.success(null)
+                return
+            }
+            if (requestCode == 45) {
+                val uris = data?.clipData?.let { clip ->
+                    (0 until minOf(clip.itemCount, 9)).mapNotNull { clip.getItemAt(it).uri }
+                } ?: listOfNotNull(data?.data)
+                io.execute { respondMedia(result, runCatching { manager.media.importUris(uris) }) }
+            } else {
+                val uri = data?.data
+                io.execute { respondMedia(result, runCatching { manager.media.export(requireNotNull(output), requireNotNull(uri)); true }) }
+            }
+            return
+        }
         if (requestCode == 44) {
             val result = picker
             val args = monitoringExport

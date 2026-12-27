@@ -13,6 +13,7 @@ class RuntimeManager(private val context: Context, private val base: File) {
     private val native = File(context.applicationInfo.nativeLibraryDir)
     val node = File(native, "libnode_exec.so")
     val launcher = File(native, "libnh_launch.so")
+    internal val media = com.nodehost.media.MediaRuntime(context)
     private val bundles = File(base, "runtime/bundles")
     private val manifest by lazy { context.assets.open("nodehost-runtime.json").bufferedReader().use { it.readText() } }
     private val files by lazy {
@@ -57,6 +58,7 @@ class RuntimeManager(private val context: Context, private val base: File) {
             if (hasGit) failed += runCatching { com.nodehost.git.GitRuntime(context).failures() }
                 .getOrDefault(listOf("Git runtime manifest could not be verified"))
         }
+        if (media.installed) failed += media.failures(recheck = true)
         val extracted = File(bundles, revision)
         if (extracted.exists()) failed += verifyExtracted(extracted)
         if (!available()) failed += "Android Node or launcher is missing"

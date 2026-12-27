@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../core/ui.dart';
 import '../../platform.dart';
 import '../terminal/terminal_screen.dart';
+import '../media_tools/media_tools_screen.dart';
 import '../monitoring/monitoring_screen.dart';
 import '../project_settings/launch_screen.dart';
 import '../server_details/server_details.dart';
@@ -270,6 +271,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               icon: const Icon(Icons.monitor_heart_outlined),
               onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const MonitoringScreen())),
+            ),
+          if (!selecting)
+            IconButton(
+              tooltip: 'Media Tools',
+              icon: const Icon(Icons.video_library_outlined),
+              onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const MediaToolsScreen())),
             ),
           IconButton(
             tooltip: selecting ? 'Exit selection' : 'Select projects',

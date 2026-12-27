@@ -89,7 +89,7 @@ class AdvancedSmoke(private val instrument: Instrumentation, private val manager
         }
         try {
             val store = Room.databaseBuilder(context, Store::class.java, name)
-                .addMigrations(Store.advancedManagement, Store.encryptedEnvironments, Store.dependencyStates, Store.diagnosticPid, Store.packageManagement, Store.resourceMonitoring, Store.sourceControl)
+                .addMigrations(Store.advancedManagement, Store.encryptedEnvironments, Store.dependencyStates, Store.diagnosticPid, Store.packageManagement, Store.resourceMonitoring, Store.sourceControl, Store.nativeMedia)
                 .build()
             try {
                     val restored = requireNotNull(store.projects().get(project))

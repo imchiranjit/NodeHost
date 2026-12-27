@@ -34,7 +34,9 @@ internal class TerminalSmoke(
         }
         val packageFile = File(root, "package.json")
         val pkg = JSONObject(packageFile.readText())
-        pkg.put("scripts", JSONObject().put("probe", "npm --version && node probe.cjs argv 'two words' 'a;b'"))
+        val mediaAvailable = manager.runtimeManager.media.available
+        val mediaScript = if (mediaAvailable) " && ffmpeg -version && ffprobe -version" else ""
+        pkg.put("scripts", JSONObject().put("probe", "npm --version && node probe.cjs argv 'two words' 'a;b'$mediaScript"))
         packageFile.writeText(pkg.toString())
         val port = task { manager.list().single { it["id"] == project }["port"].toString().toInt() }
         val observations = JSONObject()
@@ -59,6 +61,16 @@ internal class TerminalSmoke(
             first.until("v26.13.0")
             first.until("11.6.2")
             first.until("git version 2.56.1")
+            if (mediaAvailable) {
+                first.send("ffmpeg -version; ffprobe -version\n")
+                first.until("ffmpeg version 8.0.3")
+                first.until("ffprobe version 8.0.3")
+                first.send("ffmpeg -hide_banner -re -f lavfi -i testsrc2=s=160x90:r=10 -f null -\n")
+                first.until("Stream mapping:")
+                first.send("\u0003")
+                first.send("printf 'MEDIA_INTERRUPT_%s\\n' \"\$?\"\n")
+                first.until("MEDIA_INTERRUPT_255")
+            }
             first.send("test -x \"\$(command -v git-upload-pack)\" && test -x \"\$(command -v git-receive-pack)\" && printf 'GIT_FILE_%s\\n' ready\n")
             first.until("GIT_FILE_ready")
             first.send("for applet in ls cat mkdir rmdir cp mv rm head tail grep find wc sort sed awk ps date env stty; do command -v \"\$applet\" || break; done; printf 'TOOLS_%s\\n' checked\n")
