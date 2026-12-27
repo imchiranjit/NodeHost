@@ -23,14 +23,16 @@ class TestServer(socketserver.ThreadingTCPServer):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--public", action="store_true", help="Also exercise anonymous GitHub HTTPS")
+    parser.add_argument("--clone-only", action="store_true", help="Check interrupted clone staging cleanup")
     args = parser.parse_args()
+    suite = "git-cancel-clone" if args.clone_only else "git"
     with TestServer(("127.0.0.1", 0), HoldTls) as server:
         port = server.server_address[1]
         address = f"tcp:{port}"
         subprocess.run(["adb", "reverse", address, address], check=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            command = ["adb", "shell", "am", "instrument", "-w", "-r", "-e", "suite", "git",
+            command = ["adb", "shell", "am", "instrument", "-w", "-r", "-e", "suite", suite,
                        "-e", "cancelUrl", f"https://127.0.0.1:{port}/fixture.git"]
             if args.public:
                 command += ["-e", "network", "public"]

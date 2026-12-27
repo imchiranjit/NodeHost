@@ -11,6 +11,8 @@ NodeHost v0.7.0 imports trusted Node.js ZIPs and runs them on ARM64 Android. It 
 - Open Monitoring for active process usage, device and UID network readings, storage analysis, charts, policies, alerts and Android Documents export. [Monitoring guide](docs/Resource_Monitoring.md)
 - Use Settings to verify APK runtime assets or rebuild the extracted npm bundle.
 
+Open **Source Control** from a project to manage a local Git repository, review changes, synchronize an HTTPS remote, or preview a fast-forward deployment. **Add project** offers Git and GitHub imports alongside ZIP import. Native Git is also available in project terminals. [Git guide](docs/Git_Integration.md) · [GitHub authentication](docs/GitHub_Authentication.md) · [v0.8.0 verification](docs/Device_Test_Results_V0.8.0.md)
+
 See the [v0.7.0 device results](docs/Device_Test_Results_V0.7.0.md), [v0.6.0 architecture](docs/V0.6.0_Architecture.md), [v0.6.0 device results](docs/Device_Test_Results_V0.6.0.md), and [implementation status](docs/Implementation_Status.md). Earlier releases cover the [package manager](docs/Package_Manager.md), [file manager](docs/File_Manager.md), and [code editor](docs/Code_Editor.md).
 
 ## Interactive terminal
@@ -54,7 +56,18 @@ export ANDROID_NDK_HOME=/path/to/ndk/28.2.13676358
 ./scripts/prepare_cloudflared.sh
 ```
 
-### Build and install
+## Bundle Git
+
+Build and stage the ARM64 Git runtime using the same Android NDK before building an APK with Source Control.
+
+```sh
+scripts/build_git_android.sh
+scripts/prepare_git_runtime.sh
+```
+
+See the [Git runtime build and distribution guide](docs/Git_Runtime.md) for pinned sources, checksums, certificate trust and license obligations.
+
+## Build and install
 
 ```sh
 flutter analyze --no-fatal-infos

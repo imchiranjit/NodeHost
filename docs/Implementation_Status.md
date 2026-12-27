@@ -1,5 +1,11 @@
 # NodeHost implementation status
 
+## Source Control (0.8.0)
+
+NodeHost packages native Android Git and a separate Smart HTTPS helper for managed operations and project terminals. Source Control covers local workflows, HTTPS synchronization, GitHub discovery, merge and stash, and an explicitly authorized fast-forward deployment. Room 9 adds Git records through a non-destructive migration. The [device acceptance report](Device_Test_Results_V0.8.0.md) tracks observed results and remaining verification.
+
+[Architecture](V0.8.0_Architecture.md) · [Git workflow](Git_Integration.md) · [Runtime](Git_Runtime.md) · [API](Git_API.md)
+
 ## Interactive terminal (0.7.0)
 
 The ARM64 APK packages a native PTY broker and npm executable adapter. The existing supervisor owns terminal sessions and exposes bounded transport and qualified process observations. Flutter renders ANSI output using xterm.dart and reconnects to native sessions. Room stays at schema 8.

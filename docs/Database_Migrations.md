@@ -29,3 +29,7 @@ Creates package history and package settings tables. Existing project configurat
 ## Schema 7 to 8
 
 Creates monitor_points and monitor_alerts. Existing tables and data are preserved. The history and alert clear operations act on their own monitoring tables. Monitoring preferences reside in app-private shared preferences.
+
+## Schema 8 to 9
+
+Creates `git_operations` and `git_credentials`. Operation records use a project foreign key with cascade deletion when a project is associated. Clone preparation can have a null project ID. The coordinator retains 100 operation records per project or staging scope and reconciles interrupted jobs when Source Control opens. Scoped credentials are encrypted using the existing Keystore key. Git objects, refs, index entries, authors and worktrees remain in Git storage. Existing project, package, monitoring, environment and terminal data retain their existing storage.

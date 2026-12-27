@@ -152,8 +152,10 @@ internal class MonitoringSmoke(
                 }
             }
             evidence["npmPidObserved"] = running["pid"]
-            await("npm complete") {
-                map(packages("job.status", mapOf("jobId" to job))).takeIf { it["state"] == "COMPLETED" }
+            await("npm complete", 35_000) {
+                val state = map(packages("job.status", mapOf("jobId" to job)))["state"]
+                check(state !in setOf("FAILED", "CANCELLED", "INTERRUPTED")) { "Disposable npm fixture ended in $state" }
+                state?.takeIf { it == "COMPLETED" }
             }
             check(rows(map(monitor("snapshot"))["processes"]).none { it["operationId"] == job })
             operation = null

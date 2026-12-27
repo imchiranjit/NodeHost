@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- Added native Android Git, HTTPS repository import, local source control, history, diffs, branches, remote synchronization, merges and stash.
+- Added GitHub token-backed account and repository discovery, scoped HTTPS credentials and an explicitly confirmed fast-forward deployment workflow.
+- Integrated Git with the terminal, file explorer, editor, package invalidation, server lifecycle and process monitoring. Added the non-destructive Room 8 → 9 migration.
+- See the [device acceptance report](docs/Device_Test_Results_V0.8.0.md) for verified results and open checks.
+
 ## 0.7.0
 
 - Added an Android PTY for interactive shell, Node.js REPL, npm, and direct JavaScript sessions.

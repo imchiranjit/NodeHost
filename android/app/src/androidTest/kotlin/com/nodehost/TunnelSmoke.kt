@@ -35,6 +35,11 @@ class TunnelSmoke : Instrumentation() {
                     val id = fixture("basic", "server.js", 19501)
                     report.putString("git", GitSmoke(targetContext, manager, id).run(args.getString("network") == "public", args.getString("cancelUrl")))
                 }
+                "git-cancel-clone" -> {
+                    val id = fixture("basic", "server.js", 19504)
+                    report.putString("git", GitSmoke(targetContext, manager, id)
+                        .cancelClone(requireNotNull(args.getString("cancelUrl"))))
+                }
                 "git-ui-create" -> {
                     val id = fixture("basic", "server.js", 19502)
                     val smoke = GitSmoke(targetContext, manager, id)

@@ -147,6 +147,18 @@ internal class GitSmoke(private val context: Context, private val manager: Manag
         return proof.joinToString(" | ")
     }
 
+    fun cancelClone(url: String): String {
+        val session = map(query("clone", mapOf("url" to url, "depth" to 1), projectId = null))
+        val id = session["jobId"] as String
+        val stage = File(context.filesDir.canonicalFile, "nodehost/git-staging/$id")
+        await { stage.resolve("source/.git").isDirectory }
+        query("jobs.cancel", mapOf("jobId" to id), projectId = null)
+        await { map(query("jobs.status", mapOf("jobId" to id), projectId = null))["state"] == "CANCELLED" }
+        check(!stage.exists())
+        check(rows(query("clone.pending", projectId = null)).none { it["inspectionId"] == id })
+        return "partial clone cancelled and deleted before registration"
+    }
+
     fun prepareUi() {
         runJob("init", mapOf("branch" to "main", "name" to "NodeHost UI Fixture", "email" to "fixture@example.invalid"))
         runJob("stage", mapOf("all" to true, "token" to status()["token"]))
