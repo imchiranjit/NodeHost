@@ -65,25 +65,9 @@ class Importer(private val ctx: Context, private val base: File) {
                 require(candidates.size == 1) { "Expected package.json at ZIP root or exactly one wrapper directory" }
                 candidates.single()
             }
-            val pkgFile = File(root, "package.json")
-            require(pkgFile.length() <= 1024 * 1024) { "package.json too large" }
-            val pkg = JSONObject(pkgFile.readText())
-            val scripts = pkg.optJSONObject("scripts") ?: JSONObject()
-            val candidates = linkedSetOf<String>()
-            // Detect simple npm scripts, avoiding shell interpretation.
-            scripts.keys().forEach { key ->
-                val script = scripts.optString(key)
-                val match = Regex("^node\\s+([A-Za-z0-9_./-]+)$").matchEntire(script.trim())
-                if (match != null) candidates.add(match.groupValues[1])
-            }
-            candidates.add(pkg.optString("main"))
-            candidates.addAll(listOf("server.js", "index.js", "app.js", "server.mjs", "index.mjs"))
-            val valid = candidates.filter { it.isNotBlank() && runCatching { entry(root, it).isFile }.getOrDefault(false) }
+            val metadata = inspectSource(root)
             File(stage, "root.txt").writeText(root.relativeTo(source).path)
-            return mapOf("inspectionId" to id, "name" to pkg.optString("name", "Node project"),
-                "version" to pkg.optString("version"), "scripts" to scripts.toMap(),
-                "engines" to (pkg.optJSONObject("engines") ?: JSONObject()).toMap(),
-                "dependencies" to (pkg.optJSONObject("dependencies") ?: JSONObject()).toMap(), "hasDependencies" to listOf("dependencies", "devDependencies", "optionalDependencies").any { (pkg.optJSONObject(it)?.length() ?: 0) > 0 }, "entries" to valid)
+            return metadata + ("inspectionId" to id)
         } catch (e: Exception) { stage.deleteRecursively(); throw e }
     }
     fun root(id: String): File {
@@ -92,6 +76,27 @@ class Importer(private val ctx: Context, private val base: File) {
     }
     fun discard(id: String) { dir(id).deleteRecursively() }
     companion object {
+        fun inspectSource(root: File): Map<String, Any?> {
+        val pkgFile = File(root, "package.json")
+        require(pkgFile.length() <= 1024 * 1024) { "package.json too large" }
+        val pkg = JSONObject(pkgFile.readText())
+        val scripts = pkg.optJSONObject("scripts") ?: JSONObject()
+        val candidates = linkedSetOf<String>()
+        // Detect simple npm scripts, avoiding shell interpretation.
+        scripts.keys().forEach { key ->
+            val script = scripts.optString(key)
+            val match = Regex("^node\\s+([A-Za-z0-9_./-]+)$").matchEntire(script.trim())
+            if (match != null) candidates.add(match.groupValues[1])
+        }
+        candidates.add(pkg.optString("main"))
+        candidates.addAll(listOf("server.js", "index.js", "app.js", "server.mjs", "index.mjs"))
+        val valid = candidates.filter { it.isNotBlank() && runCatching { entry(root, it).isFile }.getOrDefault(false) }
+        return mapOf("name" to pkg.optString("name", "Node project"),
+            "version" to pkg.optString("version"), "scripts" to scripts.toMap(),
+            "engines" to (pkg.optJSONObject("engines") ?: JSONObject()).toMap(),
+            "dependencies" to (pkg.optJSONObject("dependencies") ?: JSONObject()).toMap(), "hasDependencies" to listOf("dependencies", "devDependencies", "optionalDependencies").any { (pkg.optJSONObject(it)?.length() ?: 0) > 0 }, "entries" to valid)
+        }
+
         fun entry(root: File, path: String): File {
             require(path.isNotBlank() && !File(path).isAbsolute)
             val file = File(root, path).canonicalFile

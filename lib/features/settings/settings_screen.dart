@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../core/ui.dart';
 import '../../platform.dart';
+import '../source_control/git_api.dart';
+import '../source_control/git_import.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -198,6 +200,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   for (final details in (job['failed'] as Map).values)
                     Text('$details'),
                 ],
+                const SectionTitle('Source control'),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.account_tree_outlined),
+                  title: const Text('GitHub account'),
+                  onTap: () => gitPage<void>(context, const GitHubScreen()),
+                ),
                 const SectionTitle('Runtime'),
                 Text(
                     'Node.js ${runtime?['nodeVersion']} · npm ${runtime?['npmVersion']} · ${runtime?['abi']}'),

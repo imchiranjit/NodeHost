@@ -5,6 +5,7 @@ import com.nodehost.packages.*
 import com.nodehost.monitoring.*
 import android.os.SystemClock
 import com.nodehost.files.*
+import com.nodehost.git.*
 import com.nodehost.terminal.TerminalEvents
 import com.nodehost.terminal.TerminalManager
 import org.json.JSONObject
@@ -67,13 +68,66 @@ class Manager(private val ctx: Context) {
             val cfg = config(id)
             mapOf("PORT" to cfg.getInt("port").toString(), "HOST" to cfg.getString("host"), "NODE_ENV" to "development")
         }, environment::loadNamed, { id ->
-            require(!maintenance && id !in fileUses && !busy(id) && !packages.uses(id) && !terminalMutationActive(id)) {
+            require(!maintenance && id !in fileUses && !busy(id) && !packages.uses(id) && !terminalMutationActive(id) && !git.mutating(id)) {
                 "PACKAGE_OPERATION_BUSY: Stop the managed server and wait for project package operations."
             }
         }, ::terminalManifestFingerprint, { id, paths ->
             if (!packages.reserved(id)) reconcileSourceChange(id, paths)
             monitoring.invalidateStorage()
+        }, { id ->
+            if (File(source(id), ".git").exists()) events.emit("git.statusChanged", id)
         }, terminalEvents::notifyChanged)
+
+    internal val git = GitManager(ctx, base, launcher, store.git(), projects, events, work, object : GitProjectLifecycle {
+        override fun reserve(project: String, worktree: Boolean, stopAuthorized: Boolean) {
+            if (maintenance || project in fileWrites || packages.uses(project) || terminal.liveFor(project).isNotEmpty())
+                gitError("GIT_OPERATION_BUSY", "Close project terminals and wait for active file or package jobs.")
+            if (worktree && (busy(project) || tunnels.active(project))) {
+                if (!stopAuthorized) gitError("GIT_SERVER_RUNNING", "Authorize stopping this server and its tunnel before changing source files.")
+                stop(project)
+                if (tunnels.active(project)) tunnels.stop(project)
+            }
+        }
+
+        override fun stopped(project: String) = !busy(project) && !tunnels.active(project)
+        override fun fingerprint(project: String) = terminalManifestFingerprint(project)
+        override fun reconcile(project: String, before: Map<String, String>) {
+            val after = runCatching { terminalManifestFingerprint(project) }.getOrDefault(emptyMap())
+            val changed = (before.keys + after.keys).filterTo(mutableSetOf()) { before[it] != after[it] }
+            if (changed.isNotEmpty()) reconcileSourceChange(project, changed)
+            monitoring.invalidateStorage()
+        }
+
+        override fun validate(project: String) {
+            val cfg = config(project)
+            val root = source(project)
+            val launch = LaunchConfig(root, cfg)
+            if (File(root, ".git/MERGE_HEAD").exists())
+                gitError("GIT_MERGE_CONFLICT", "Finish the active merge before deployment.")
+            val manifest = File(launch.directory, "package.json")
+            if (!manifest.isFile || manifest.canonicalFile != manifest.absoluteFile || manifest.length() > 1024 * 1024)
+                gitError("DEPLOYMENT_VALIDATION_FAILED", "Review package.json in the configured working directory.")
+            JSONObject(manifest.readText())
+        }
+
+        override fun install(project: String): String? {
+            if (dependency(project).status in setOf("READY", "NOT_REQUIRED")) return null
+            return this@Manager.install(project, gitDeployment = true)
+        }
+
+        override fun installState(project: String, job: String) =
+            (packages.local(project, "job.status", mapOf("jobId" to job)) as? Map<*, *>)?.get("state") as? String
+
+        override fun cancelInstall(project: String, job: String) {
+            if (packages.reserved(project)) this@Manager.cancelInstall(project, job)
+        }
+
+        override fun launch(project: String) { this@Manager.launch(project, gitDeployment = true) }
+        override fun serverState(project: String) = states[project].name
+        override fun stop(project: String) { this@Manager.stop(project) }
+        override fun restoreTunnel(project: String) = tunnels.start(project, confirmed = true)
+        override fun tunnelState(project: String) = tunnels.snapshot(project)
+    })
 
     private fun terminalMutationActive(id: String) = terminal.mutationActive(id)
 
@@ -168,6 +222,7 @@ class Manager(private val ctx: Context) {
     fun commit(inspectionId: String, data: Map<*, *>) = projects.commit(inspectionId, data).also { monitoring.invalidateStorage() }
 
     fun update(id: String, data: Map<*, *>) {
+        require(!git.mutating(id)) { "GIT_OPERATION_BUSY: Wait for Source Control to finish." }
         require(id !in fileWrites && !packages.uses(id)) { "FILE_BUSY: Wait for the project operation to finish" }
         require(!busy(id)) { "INVALID_STATE: Stop the server first" }
         projects.update(id, data)
@@ -201,6 +256,7 @@ class Manager(private val ctx: Context) {
         }
     }
     fun remove(id: String) {
+        require(!git.uses(id)) { "GIT_OPERATION_BUSY: Wait for Source Control to finish." }
         require(terminal.liveFor(id).isEmpty()) {
             "TERMINAL_PROJECT_BUSY: Close the live project terminals before deleting the project."
         }
@@ -247,7 +303,9 @@ class Manager(private val ctx: Context) {
         return history.clear(id, before)
     }
 
-    private fun launch(id: String, retry: Retry? = null): String {
+    private fun launch(id: String, retry: Retry? = null, gitDeployment: Boolean = false): String {
+        require(gitDeployment || !git.mutating(id)) { "GIT_OPERATION_BUSY: Wait for Source Control to finish." }
+        require(!File(source(id), ".git/MERGE_HEAD").exists()) { "GIT_MERGE_CONFLICT: Finish or abort the merge first." }
         require(id !in fileWrites) { "FILE_BUSY: Wait for the source operation to finish" }
         require(!busy(id) && !packages.reserved(id) && !terminal.mutationActive(id)) { "BUSY: Project is busy" }
         require(!maintenance) { "BUSY: Runtime maintenance is in progress" }
@@ -376,7 +434,7 @@ class Manager(private val ctx: Context) {
     }
     private fun dependencyDirectory(id: String, cfg: JSONObject): File {
         val root = source(id)
-        if (cfg.optString("launchMode") != "NPM_SCRIPT") return root
+        if (cfg.optString("launchMode") != "NPM_SCRIPT" && !cfg.optBoolean("managedGitImport")) return root
         return LaunchConfig(root, cfg).directory
     }
 
@@ -386,16 +444,16 @@ class Manager(private val ctx: Context) {
         mapOf("status" to row.status, "fingerprint" to row.fingerprint, "jobId" to row.jobId, "error" to row.error)
     }
 
-    fun install(id: String): String {
+    fun install(id: String, gitDeployment: Boolean = false): String {
         val root = dependencyDirectory(id, config(id))
         val action = if (listOf("package-lock.json", "npm-shrinkwrap.json").any { File(root, it).isFile })
             PackageAction.CLEAN_INSTALL else PackageAction.INSTALL_ALL
-        val job = beginPackage(id, root, OperationRequest.parse(action, emptyMap<String, Any>()), legacy = true)
+        val job = beginPackage(id, root, OperationRequest.parse(action, emptyMap<String, Any>()), legacy = true, gitDeployment = gitDeployment)
         return job.getValue("jobId") as String
     }
 
-    private fun beginPackage(id: String, root: File, request: OperationRequest, legacy: Boolean = false): Map<String, Any?> {
-        if (maintenance || id in fileWrites || (request.action.mutates && terminal.mutationActive(id)) ||
+    private fun beginPackage(id: String, root: File, request: OperationRequest, legacy: Boolean = false, gitDeployment: Boolean = false): Map<String, Any?> {
+        if (maintenance || (!gitDeployment && git.mutating(id)) || id in fileWrites || (request.action.mutates && terminal.mutationActive(id)) ||
             (!legacy && request.action.mutates && id in fileUses))
             packageError("PACKAGE_OPERATION_BUSY", "Wait for current project and runtime operations to finish.")
         if (request.action.mutates && packages.activeMutations() >= settings.read().installs)
@@ -504,7 +562,7 @@ class Manager(private val ctx: Context) {
             (if (terminal.keepInBackground()) 0 else terminal.activeCount()), terminal.activeCount())
 
     fun activeCount() = runs.size + retries.size + bulk.active().size + packages.activeCount() +
-        terminal.activeCount() + (if (maintenance) 1 else 0)
+        terminal.activeCount() + git.activeCount() + (if (maintenance) 1 else 0)
     private fun tick() {
         tunnels.tick()
         val now = SystemClock.elapsedRealtime()
@@ -513,7 +571,7 @@ class Manager(private val ctx: Context) {
             history.prune(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(settings.read().historyDays.toLong()))
         }
         for ((id, retry) in retries.toMap()) {
-            if (now < retry.due || id in fileWrites) continue
+            if (now < retry.due || id in fileWrites || git.mutating(id)) continue
             retries.remove(id)
             runCatching { launch(id, retry) }.onFailure {
                 transition(id, ServerState.FAILED)
@@ -556,7 +614,7 @@ class Manager(private val ctx: Context) {
         terminal.tick(now)
         tickFileRestarts(now)
         tickBulk(now)
-        monitoring.tick(now, runs.isNotEmpty() || tunnels.activeCount() > 0 || packages.activeCount() > 0 || terminal.activeCount() > 0) {
+        monitoring.tick(now, runs.isNotEmpty() || tunnels.activeCount() > 0 || packages.activeCount() > 0 || terminal.activeCount() > 0 || git.activeCount() > 0) {
             val targets = runs.map { (id, run) ->
                 ProcessTarget(run.observed, id, states[id].name, run.probeResult?.elapsedMs?.takeIf { run.probeResult?.error == null },
                     run.healthObservedAt?.let { now - it })
@@ -564,7 +622,7 @@ class Manager(private val ctx: Context) {
             val names = targets.map { it.owned.project }.distinct().associateWith { id ->
                 runCatching { config(id).optString("name", id) }.getOrDefault(id)
             }
-            targets.map { it.copy(name = names.getValue(it.owned.project)) } + terminal.targets()
+            targets.map { it.copy(name = names.getValue(it.owned.project)) } + terminal.targets() + git.targets()
         }
     }
 
@@ -598,6 +656,13 @@ class Manager(private val ctx: Context) {
         }
     }
 
+    internal fun gitCommand(method: String, args: Map<*, *>, complete: (Result<Any?>) -> Unit) =
+        git.request(method, args, complete)
+
+    internal fun allowTunnelChange(id: String) {
+        require(!git.mutating(id)) { "GIT_OPERATION_BUSY: Wait for Source Control to finish." }
+    }
+
     fun fileJob(id: String) = fileCommands.jobStatus(id)
     fun cancelFileJob(id: String) = fileCommands.cancel(id)
     fun fileError(error: Exception) = fileCommands.code(error)
@@ -628,7 +693,7 @@ class Manager(private val ctx: Context) {
             return
         }
         val writes = fileCommands.sourceMutation(method)
-        if (writes && (packages.uses(id) || terminal.mutationActive(id)))
+        if (writes && (packages.uses(id) || terminal.mutationActive(id) || git.mutating(id)))
             fail("FILE_BUSY", "Wait for dependency installation to finish.")
         if (fileUses.values.sum() >= 32) fail("FILE_BUSY", "Too many pending file operations.")
         fileUses[id] = (fileUses[id] ?: 0) + 1
@@ -663,7 +728,7 @@ class Manager(private val ctx: Context) {
 
     private fun reconcileSourceChange(id: String, paths: Set<String>) {
         val cfg = config(id)
-        val working = if (cfg.optString("launchMode") == "NPM_SCRIPT") cfg.optString("workingDirectory", ".") else "."
+        val working = if (cfg.optString("launchMode") == "NPM_SCRIPT" || cfg.optBoolean("managedGitImport")) cfg.optString("workingDirectory", ".") else "."
         val inputs = setOf("package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc").map {
             if (working == ".") it else "$working/$it"
         }

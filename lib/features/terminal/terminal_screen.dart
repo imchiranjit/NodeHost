@@ -269,7 +269,7 @@ class _TerminalScreenState extends State<TerminalScreen>
                           if (id != null) ...[
                             const SizedBox(height: 12),
                             const Text(
-                                'Terminal processes run independently of managed servers. Shell and npm changes are made directly to project files. Use the package manager for managed installs and updates.'),
+                                'Terminal processes run independently of managed servers. Shell, npm and Git changes are made directly to project files. The shell shares NodeHost’s app UID. Use Source Control and the package manager for coordinated operations.'),
                             if (mutation)
                               const Padding(
                                   padding: EdgeInsets.only(top: 12),

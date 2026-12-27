@@ -31,6 +31,30 @@ class TunnelSmoke : Instrumentation() {
         try {
             manager = Manager.get(targetContext)
             when (args.getString("suite")) {
+                "git" -> {
+                    val id = fixture("basic", "server.js", 19501)
+                    report.putString("git", GitSmoke(targetContext, manager, id).run(args.getString("network") == "public", args.getString("cancelUrl")))
+                }
+                "git-cancel-clone" -> {
+                    val id = fixture("basic", "server.js", 19504)
+                    report.putString("git", GitSmoke(targetContext, manager, id)
+                        .cancelClone(requireNotNull(args.getString("cancelUrl"))))
+                }
+                "git-ui-create" -> {
+                    val id = fixture("basic", "server.js", 19502)
+                    val smoke = GitSmoke(targetContext, manager, id)
+                    smoke.prepareUi()
+                    task { manager.update(id, mapOf("name" to "NodeHost disposable Git UI fixture")) }
+                    report.putString("fixtureProjectId", id)
+                    created.remove(id)
+                }
+                "git-ui-remove" -> {
+                    val id = requireNotNull(args.getString("fixtureId"))
+                    task {
+                        check(manager.list().single { it["id"] == id }["name"] == "NodeHost disposable Git UI fixture")
+                    }
+                    created.add(id)
+                }
                 "terminal" -> {
                     val id = fixture("basic", "server.js", 19390)
                     report.putString("terminal", TerminalSmoke(targetContext, context, manager, id).run())
@@ -98,6 +122,7 @@ class TunnelSmoke : Instrumentation() {
                     }
                 }
                 "advanced" -> AdvancedSmoke(this, manager).run()
+                "local-hosting" -> runSmoke(public = false)
                 "files" -> FileSmoke(this, manager, fixture("basic", "server.js", 19310)).run()
                 "files-ui-create" -> {
                     val id = fixture("basic", "server.js", 19311)
@@ -142,8 +167,8 @@ class TunnelSmoke : Instrumentation() {
         finish(if (failure == null) Activity.RESULT_OK else Activity.RESULT_CANCELED, report)
     }
 
-    private fun runSmoke() {
-        check(args.getString("public") == "authorized-fixtures") { "Explicit fixture exposure authorization is required." }
+    private fun runSmoke(public: Boolean = true) {
+        if (public) check(args.getString("public") == "authorized-fixtures") { "Explicit fixture exposure authorization is required." }
         check(task { manager.tunnels.runtimeInfo().getValue("available") } == true)
         val basic = fixture("basic", "server.js", 19300)
         val esm = fixture("esm", "index.mjs", 19301)
@@ -162,6 +187,7 @@ class TunnelSmoke : Instrumentation() {
         val expressBody = local(19302)
         check(local(19301).getInt("port") == 19301)
         signal("local_commonjs_esm_express")
+        if (!public) return
 
         val refused = task { runCatching { manager.tunnels.start(basic, false) }.isFailure }
         check(refused && tunnel(basic)["publicUrl"] == null)

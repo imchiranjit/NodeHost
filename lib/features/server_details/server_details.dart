@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/ui.dart';
+import '../source_control/source_control_screen.dart';
 import '../../platform.dart';
 import '../terminal/terminal_screen.dart';
 import '../terminal/terminal_api.dart';
@@ -212,6 +213,11 @@ class _ServerDetailsState extends State<ServerDetails> {
           icon: const Icon(Icons.monitor_heart_outlined),
           label: const Text('Monitor'),
           onPressed: () => open(MonitoringScreen(project: project)),
+        ),
+        FilledButton.tonalIcon(
+          icon: const Icon(Icons.account_tree_outlined),
+          label: const Text('Source Control'),
+          onPressed: () => open(SourceControlScreen(project: project)),
         ),
         if (project['launchError'] case final String issue) ErrorNotice(issue),
         const SectionTitle('Configuration'),

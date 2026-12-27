@@ -8,6 +8,8 @@ import 'package:re_editor/re_editor.dart';
 import '../../core/ui.dart';
 import '../../platform.dart';
 import '../terminal/terminal_screen.dart';
+import '../source_control/git_api.dart';
+import '../source_control/source_control_screen.dart';
 import '../project_files/file_dialogs.dart';
 import '../project_files/file_preview.dart';
 import '../project_files/file_recovery.dart';
@@ -37,7 +39,11 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
   final tabs = <EditorDocument>[];
   final recent = <Map<String, dynamic>>[];
   EditorDocument? active;
-  Timer? sessionTimer, diskTimer;
+  Timer? sessionTimer, diskTimer, gitTimer;
+  late final git = GitApi(api.id);
+  String? gitBranch;
+  bool gitModified = false;
+  int gitRequest = 0;
   StreamSubscription<Map<String, dynamic>>? events;
   final eventCursor = NodeHostEventCursor();
   bool loading = true,
@@ -135,17 +141,76 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
     final reconcile = eventCursor.needsSnapshot(event);
     if (event['projectId'] != api.id && !reconcile) return;
     if (reconcile ||
-        const {'file.modified', 'file.deleted', 'file.moved', 'file.renamed'}
-            .contains(type)) {
+        const {
+          'file.modified',
+          'file.deleted',
+          'file.moved',
+          'file.renamed',
+          'git.statusChanged'
+        }.contains(type)) {
       final payload = NodeHost.map(event['payload'] ?? {});
       final paths =
           (payload['paths'] as List?)?.whereType<String>().toList() ?? [];
-      checkDisk(paths: paths, all: payload['truncated'] == true || reconcile);
+      checkDisk(
+          paths: paths,
+          all: payload['truncated'] == true ||
+              reconcile ||
+              type == 'git.statusChanged');
+    }
+    if (reconcile ||
+        type == 'git.repositoryChanged' ||
+        type == 'git.statusChanged' ||
+        type == 'file.modified' ||
+        type == 'file.deleted' ||
+        type == 'file.renamed') {
+      gitTimer?.cancel();
+      gitTimer = Timer(const Duration(milliseconds: 300), refreshGit);
     }
     if (type.startsWith('server.') || type == 'dependency.invalidated')
       refreshProject();
     if (type == 'file.restart' || type == 'file.warning' || reconcile) {
       unawaited(settings().catchError((Object _) {}));
+    }
+  }
+
+  Future<void> refreshGit() async {
+    final ticket = ++gitRequest;
+    final path = active?.path;
+    try {
+      final state = await git.read('status', {if (path != null) 'path': path});
+      if (!mounted || ticket != gitRequest) return;
+      setState(() {
+        gitBranch = state['initialized'] == true
+            ? state['branch'] as String? ?? 'Detached HEAD'
+            : null;
+        gitModified = path != null && (state['count'] as int? ?? 0) > 0;
+      });
+    } catch (_) {
+      if (mounted && ticket == gitRequest)
+        setState(() {
+          gitBranch = null;
+          gitModified = false;
+        });
+    }
+  }
+
+  Future<void> sourceControl({required bool file}) async {
+    for (final doc in tabs) {
+      if (!await flushDraft(doc)) {
+        if (mounted)
+          setState(
+              () => error = 'Save the editor drafts before changing branches.');
+        return;
+      }
+    }
+    if (!mounted) return;
+    await gitPage<void>(
+        context,
+        SourceControlScreen(
+            project: project, path: file ? active?.path : null));
+    if (mounted) {
+      await checkDisk();
+      await refreshGit();
     }
   }
 
@@ -316,6 +381,7 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
       active = doc;
       error = null;
     });
+    unawaited(refreshGit());
     recent.removeWhere((row) => row['path'] == doc.path);
     recent.insert(0, doc.session);
     if (recent.length > 30) recent.removeLast();
@@ -917,6 +983,10 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
     }
     if (doc == null) return;
     switch (action) {
+      case 'git':
+        await sourceControl(file: false);
+      case 'gitFile':
+        await sourceControl(file: true);
       case 'terminalHere':
         await openTerminal(context,
             project: project,
@@ -980,6 +1050,7 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
     events?.cancel();
     sessionTimer?.cancel();
     diskTimer?.cancel();
+    gitTimer?.cancel();
     for (final doc in tabs) {
       doc.dispose();
     }
@@ -1015,6 +1086,8 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
               itemBuilder: (_) => [
                 const PopupMenuItem(value: 'open', child: Text('Open file')),
                 const PopupMenuItem(
+                    value: 'git', child: Text('Source Control')),
+                const PopupMenuItem(
                     value: 'terminal', child: Text('Open Terminal')),
                 const PopupMenuItem(
                     value: 'terminalSessions',
@@ -1023,6 +1096,9 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
                     value: 'terminalNpm',
                     child: Text('Run Selected npm Script')),
                 if (doc != null) ...[
+                  if (gitBranch != null)
+                    const PopupMenuItem(
+                        value: 'gitFile', child: Text('File source control')),
                   const PopupMenuItem(
                       value: 'terminalHere',
                       child: Text('Open Terminal in Current Directory')),
@@ -1135,6 +1211,15 @@ class _SourceEditorScreenState extends State<SourceEditorScreen>
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall),
           ),
+          if (gitBranch != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+              child: Text(
+                  'Git · $gitBranch${gitModified ? ' · File changed' : ''}',
+                  style: theme.textTheme.bodySmall,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis),
+            ),
           if (running)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),

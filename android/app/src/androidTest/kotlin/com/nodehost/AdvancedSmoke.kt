@@ -89,7 +89,7 @@ class AdvancedSmoke(private val instrument: Instrumentation, private val manager
         }
         try {
             val store = Room.databaseBuilder(context, Store::class.java, name)
-                .addMigrations(Store.advancedManagement, Store.encryptedEnvironments, Store.dependencyStates, Store.diagnosticPid, Store.packageManagement, Store.resourceMonitoring)
+                .addMigrations(Store.advancedManagement, Store.encryptedEnvironments, Store.dependencyStates, Store.diagnosticPid, Store.packageManagement, Store.resourceMonitoring, Store.sourceControl)
                 .build()
             try {
                     val restored = requireNotNull(store.projects().get(project))
@@ -101,12 +101,16 @@ class AdvancedSmoke(private val instrument: Instrumentation, private val manager
                     val variable = store.environment().variables(profile.id).single()
                     check(variable.iv?.size == 12 && !variable.value.contentEquals(secret.toByteArray()))
                     check(EnvironmentManager(store).load(project)["DEMO"] == secret)
+                    val operation = UUID.randomUUID().toString()
+                    store.git().save(com.nodehost.git.GitOperationRow(operation, project, 1L, "COMPLETED", "{}"))
+                    check(store.git().job(operation)?.projectId == project)
                     store.projects().remove(project)
+                    check(store.git().job(operation) == null)
                     check(store.tunnels().get(project) == null && store.environment().profiles(project).isEmpty() &&
                         store.environment().variables(profile.id).isEmpty())
             } finally { store.close() }
         } finally { context.deleteDatabase(name) }
-        signal("room_v2_to_v6_configuration_tunnel_ciphertext_and_cascades")
+        signal("room_v2_to_v9_configuration_tunnel_ciphertext_and_cascades")
     }
 
     private fun runtimeVerification() {

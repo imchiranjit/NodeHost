@@ -45,11 +45,28 @@ class ProjectRepository(
     fun commit(inspectionId: String, data: Map<*, *>): String {
         val root = importer.root(inspectionId)
         val config = validate(data, root)
+        return try { register(root, config, root) } finally { importer.discard(inspectionId) }
+    }
+
+    internal fun registerGit(root: File, data: Map<*, *>): String {
+        val config = validate(data, root)
+        val working = LaunchConfig(root, config).directory
+        config.put("managedGitImport", true)
+        return register(root, config, working)
+    }
+
+    private fun register(root: File, config: JSONObject, packageRoot: File): String {
+        val pkgFile = File(packageRoot, "package.json")
+        require(pkgFile.isFile && pkgFile.length() <= 1024 * 1024 && pkgFile.canonicalFile == pkgFile.absoluteFile) {
+            "PACKAGE_NOT_FOUND: Provide a regular package.json in the project working directory."
+        }
+        val pkg = JSONObject(pkgFile.readText())
         val id = UUID.randomUUID().toString()
-        val target = folder(id).apply { mkdirs() }
+        val target = folder(id)
+        check(target.mkdir()) { "Cannot reserve project directory" }
+        val destination = File(target, "source")
         try {
-            require(root.renameTo(File(target, "source"))) { "Cannot move imported project" }
-            val pkg = JSONObject(File(source(id), "package.json").readText())
+            require(root.renameTo(destination)) { "Cannot move imported project" }
             config.put("packageName", pkg.optString("name")).put("version", pkg.optString("version"))
             val hasDeps = listOf("dependencies", "devDependencies", "optionalDependencies").any { (pkg.optJSONObject(it)?.length() ?: 0) > 0 }
             config.put("dependencyState", if (hasDeps) "NEEDS_INSTALL" else "READY")
@@ -58,8 +75,10 @@ class ProjectRepository(
                 db.put(ProjectRow(id, config.toString()))
                 environment.saveLegacy(id, legacy)
             }
-        } catch (e: Exception) { target.deleteRecursively(); throw e }
-        finally { importer.discard(inspectionId) }
+        } catch (failure: Exception) {
+            if (!destination.exists() || destination.renameTo(root)) target.delete()
+            throw failure
+        }
         return id
     }
     fun update(id: String, data: Map<*, *>) {
@@ -91,6 +110,8 @@ class ProjectRepository(
         }
         folder(id).deleteRecursively()
     }
+
+    internal fun listForGit() = db.all().map { it.id to JSONObject(it.configuration).optString("name") }
 
     fun orphanCount(ids: Set<String>) = projects.listFiles().orEmpty().count { it.isDirectory && it.name !in ids }
 }

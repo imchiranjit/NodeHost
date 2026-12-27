@@ -14,3 +14,6 @@ android/app/src/main/assets/runtime/cloudflared/
 
 # Local device baselines and acceptance logs
 .verification/
+
+# Generated Git runtime licenses and version metadata
+android/app/src/main/assets/runtime/git/

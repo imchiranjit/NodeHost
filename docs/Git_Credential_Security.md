@@ -1,0 +1,9 @@
+# Git credential security
+
+Kotlin uses the existing Android Keystore AES-GCM infrastructure to encrypt HTTPS and GitHub credentials in Room. The authenticated data binds each record to its identifier, scope and username. Flutter receives masked credential records and references. The account token is supplied only for a request explicitly scoped to the selected GitHub repository or to GitHub's API.
+
+Managed Git uses a single process-scoped, URL-matched HTTPS authorization header when a credential is selected. It passes through Git's environment-based runtime configuration. The credential is absent from the command argument vector, remote URL, project files, operation snapshots, event payloads and source exports. Git subprocess diagnostics are captured in memory, bounded, and mapped to safe error categories. GitHub API authorization is an HTTPS request header on `api.github.com`. Redirects are rejected for both transports. [Git HTTPS configuration](https://git-scm.com/docs/git-config#Documentation/git-config.txt-httpfollowRedirects)
+
+The managed environment clears inherited config, uses an empty private hooks directory, disables helper and terminal prompts, and permits only HTTPS network transport. Native policy rejects executable repository configuration, external metadata and alternates. Stored generic credentials match the exact canonical URL and must be selected again after a remote URL changes. Native terminals receive neither managed credentials nor the managed repository policy.
+
+Push previews flag recognized sensitive path patterns and look for selected obvious token and private-key formats at the branch tip. The scan is bounded and cannot detect every credential or hidden secret in historical content. Source files may contain plaintext credentials. Projects and user terminal commands share the app UID, so these checks provide managed-operation protections within NodeHost's trusted-project model.
