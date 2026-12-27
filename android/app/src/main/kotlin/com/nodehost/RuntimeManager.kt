@@ -52,6 +52,11 @@ class RuntimeManager(private val context: Context, private val base: File) {
                 actual != files.getString(key)
             }.getOrDefault(true)
         }.toMutableList()
+        if ("nodehost-git.json" in context.assets.list("").orEmpty()) {
+            val hasGit = File(native, "libgit_exec.so").exists() || File(native, "libgit_remote_https.so").exists()
+            if (hasGit) failed += runCatching { com.nodehost.git.GitRuntime(context).failures() }
+                .getOrDefault(listOf("Git runtime manifest could not be verified"))
+        }
         val extracted = File(bundles, revision)
         if (extracted.exists()) failed += verifyExtracted(extracted)
         if (!available()) failed += "Android Node or launcher is missing"

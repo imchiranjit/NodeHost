@@ -31,6 +31,25 @@ class TunnelSmoke : Instrumentation() {
         try {
             manager = Manager.get(targetContext)
             when (args.getString("suite")) {
+                "git" -> {
+                    val id = fixture("basic", "server.js", 19501)
+                    report.putString("git", GitSmoke(targetContext, manager, id).run(args.getString("network") == "public", args.getString("cancelUrl")))
+                }
+                "git-ui-create" -> {
+                    val id = fixture("basic", "server.js", 19502)
+                    val smoke = GitSmoke(targetContext, manager, id)
+                    smoke.prepareUi()
+                    task { manager.update(id, mapOf("name" to "NodeHost disposable Git UI fixture")) }
+                    report.putString("fixtureProjectId", id)
+                    created.remove(id)
+                }
+                "git-ui-remove" -> {
+                    val id = requireNotNull(args.getString("fixtureId"))
+                    task {
+                        check(manager.list().single { it["id"] == id }["name"] == "NodeHost disposable Git UI fixture")
+                    }
+                    created.add(id)
+                }
                 "terminal" -> {
                     val id = fixture("basic", "server.js", 19390)
                     report.putString("terminal", TerminalSmoke(targetContext, context, manager, id).run())

@@ -2,6 +2,7 @@ package com.nodehost.terminal
 
 import android.content.Context
 import com.nodehost.RuntimeManager
+import com.nodehost.git.GitRuntime
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
@@ -12,6 +13,7 @@ internal enum class TerminalState { CREATING, STARTING, RUNNING, CLOSING, EXITED
 internal class TerminalLaunchCancelled : IllegalStateException()
 
 internal class TerminalRuntime(private val context: Context, private val runtime: RuntimeManager) {
+    private val git = GitRuntime(context)
     private val native = File(context.applicationInfo.nativeLibraryDir)
     private val shell = File("/system/bin/sh")
     private val broker = File(native, "libnh_pty.so")
@@ -27,7 +29,7 @@ internal class TerminalRuntime(private val context: Context, private val runtime
     }
 
     fun info() = mapOf("available" to runCatching { verified }.getOrDefault(false),
-        "shell" to shell.path, "term" to "xterm-256color", "abi" to android.os.Build.SUPPORTED_ABIS.first())
+        "shell" to shell.path, "git" to git.available, "term" to "xterm-256color", "abi" to android.os.Build.SUPPORTED_ABIS.first())
 
     fun start(session: TerminalSession, home: File, temp: File, profile: Map<String, String>,
               entry: String?, arguments: List<String>, projectEnvironment: Map<String, String>): Process {
@@ -38,6 +40,8 @@ internal class TerminalRuntime(private val context: Context, private val runtime
         val bin = File(temp, "bin").apply { check(mkdir()) }
         Files.createSymbolicLink(File(bin, "node").toPath(), runtime.node.toPath())
         Files.createSymbolicLink(File(bin, "npm").toPath(), npmCommand.toPath())
+        val shellGit = session.type in setOf(TerminalType.PROJECT_SHELL, TerminalType.GENERAL_SHELL) && git.available
+        if (shellGit) git.linkCommands(bin)
         val command = when (session.type) {
             TerminalType.PROJECT_SHELL, TerminalType.GENERAL_SHELL -> listOf(shell.path, "-i")
             TerminalType.NODE_REPL -> listOf(runtime.node.path, "-i")
@@ -51,7 +55,7 @@ internal class TerminalRuntime(private val context: Context, private val runtime
             putAll(projectEnvironment)
             putAll(profile.filterKeys { key ->
                 key !in setOf("ENV", "BASH_ENV", "SHELLOPTS", "CDPATH", "HISTFILE", "NODE_REPL_HISTORY", "NODE_OPTIONS") &&
-                    !key.startsWith("NODEHOST_") && !key.startsWith("NPM_CONFIG_", true) && !key.startsWith("LD_")
+                    !key.startsWith("GIT_") && !key.startsWith("NODEHOST_") && !key.startsWith("NPM_CONFIG_", true) && !key.startsWith("LD_")
             })
             putAll(mapOf("HOME" to home.path, "PATH" to "${bin.path}:/system/bin", "TMPDIR" to temp.path,
                 "TERM" to "xterm-256color", "COLORTERM" to "truecolor", "LANG" to "C.UTF-8",
@@ -63,6 +67,10 @@ internal class TerminalRuntime(private val context: Context, private val runtime
                 "npm_config_strict_ssl" to "true", "npm_config_script_shell" to shell.path,
                 "npm_config_ignore_scripts" to "true", "npm_config_logs_max" to "0",
                 "npm_config_update_notifier" to "false", "npm_config_fetch_retries" to "1"))
+            if (shellGit) {
+                putAll(git.transportEnvironment(bin))
+                put("GIT_ALLOW_PROTOCOL", "https:file")
+            }
             session.project?.let { put("NODEHOST_PROJECT_ID", it) }
         }
         if (session.stopRequested) throw TerminalLaunchCancelled()

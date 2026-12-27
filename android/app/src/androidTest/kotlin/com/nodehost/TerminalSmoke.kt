@@ -54,10 +54,11 @@ internal class TerminalSmoke(
             check(runCatching { create("GENERAL_SHELL") }.exceptionOrNull()?.message?.contains("LIMIT_REACHED") == true)
             check(runCatching { request("write", first.args + mapOf("generation" to 0, "bytes" to byteArrayOf(3))) }
                 .exceptionOrNull()?.message?.contains("GENERATION_CHANGED") == true)
-            first.send("pwd; node --version; npm --version\n")
+            first.send("pwd; node --version; npm --version; git --version\n")
             first.until("/source")
             first.until("v26.13.0")
             first.until("11.6.2")
+            first.until("git version 2.56.1")
             first.send("for applet in ls cat mkdir rmdir cp mv rm head tail grep find wc sort sed awk ps date env stty; do command -v \"\$applet\" || break; done; printf 'TOOLS_%s\\n' checked\n")
             first.until("TOOLS_checked")
             for (tool in listOf("ls", "cat", "find", "sed", "awk", "stty")) first.until("/system/bin/$tool")

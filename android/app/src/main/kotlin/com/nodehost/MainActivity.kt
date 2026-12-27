@@ -64,6 +64,27 @@ class MainActivity : FlutterActivity() {
                 return@setMethodCallHandler
             }
             val args = call.arguments as? Map<*, *> ?: emptyMap<String,Any>()
+            if (call.method.startsWith("git.") || call.method.startsWith("github.")) {
+                val method = call.method.removePrefix("git.")
+                if (method in setOf("clone", "fetch", "pull", "push", "deploy.execute")) {
+                    try { startForegroundService(Intent(this, HostingService::class.java)) }
+                    catch (_: Exception) {
+                        result.error("SERVICE", "Android could not start the hosting service.", null)
+                        return@setMethodCallHandler
+                    }
+                }
+                fun respond(outcome: Result<Any?>) = runOnUiThread {
+                    outcome.fold({ value -> result.success(value.takeUnless { it is Unit }) }) { error ->
+                        val failure = com.nodehost.git.GitManager.safeError(error)
+                        result.error(failure.code, failure.message, failure.exit)
+                    }
+                }
+                manager.work.execute {
+                    try { manager.gitCommand(method, args, ::respond) }
+                    catch (error: Exception) { respond(Result.failure(error)) }
+                }
+                return@setMethodCallHandler
+            }
             if (call.method.startsWith("terminal.")) {
                 val method = call.method.removePrefix("terminal.")
                 manager.work.execute {
@@ -72,7 +93,10 @@ class MainActivity : FlutterActivity() {
                             require(args["confirmed"] == true) { "TERMINAL_PERMISSION_DENIED: Confirm closing project terminals." }
                             manager.terminal.closeProject(args["projectId"] as? String ?: "")
                             null
-                        } else manager.terminal.request(method, args, terminalOwner)
+                        } else {
+                            if (method == "create") (args["projectId"] as? String)?.let(manager.git::reserveTerminal)
+                            manager.terminal.request(method, args, terminalOwner)
+                        }
                     }
                     val retain = outcome.isSuccess && method in setOf("create", "settings.update") &&
                         manager.terminal.keepInBackground() && manager.terminal.activeCount() > 0
@@ -395,9 +419,9 @@ class MainActivity : FlutterActivity() {
                         }
                         "tunnel.runtimeInfo" -> manager.tunnels.runtimeInfo()
                         "tunnel.configure" -> manager.tunnels.configure(id, args)
-                        "tunnel.start" -> manager.tunnels.start(id, args["confirmed"] == true)
+                        "tunnel.start" -> { manager.allowTunnelChange(id); manager.tunnels.start(id, args["confirmed"] == true) }
                         "tunnel.stop" -> { manager.tunnels.snapshot(id); manager.tunnels.stop(id) }
-                        "tunnel.restart" -> manager.tunnels.restart(id, args["confirmed"] == true)
+                        "tunnel.restart" -> { manager.allowTunnelChange(id); manager.tunnels.restart(id, args["confirmed"] == true) }
                         "tunnel.stopAll" -> manager.tunnels.stopAll()
                         "tunnel.snapshot" -> manager.tunnels.snapshot(id)
                         "tunnel.list" -> manager.list().map { manager.tunnels.snapshot(it.getValue("id") as String) }
