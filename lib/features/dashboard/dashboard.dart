@@ -9,6 +9,8 @@ import '../monitoring/monitoring_screen.dart';
 import '../project_settings/launch_screen.dart';
 import '../server_details/server_details.dart';
 import '../settings/settings_screen.dart';
+import '../source_control/git_api.dart';
+import '../source_control/git_import.dart';
 
 class Dashboard extends StatefulWidget {
   const Dashboard({super.key});
@@ -149,6 +151,43 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> addProject() async {
+    final mode = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Add project'),
+        children: [
+          for (final option in const {
+            'zip': 'Import ZIP',
+            'git': 'Clone Git repository',
+            'github': 'Import from GitHub',
+            'empty': 'Initialize empty project',
+          }.entries)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, option.key),
+              child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(option.value)),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || mode == null) return;
+    if (mode == 'zip') return importProject();
+    final repository = mode == 'github'
+        ? await gitPage<GitRow>(
+            context, const GitHubScreen(selectRepository: true))
+        : null;
+    if (!mounted || (mode == 'github' && repository == null)) return;
+    final result = await gitPage<GitRow>(context,
+        GitImportScreen(repository: repository, empty: mode == 'empty'));
+    if (!mounted || result == null) return;
+    toast('Project imported');
+    if (result['install'] == true)
+      await action('deps.install', result['id'] as String);
+    await refresh();
+  }
+
   Future<void> importProject() async {
     setState(() => importing = true);
     String? inspection;
@@ -257,13 +296,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       floatingActionButton: selecting
           ? null
           : FloatingActionButton.extended(
-              onPressed: importing ? null : importProject,
+              onPressed: importing ? null : addProject,
               icon: importing
                   ? const SizedBox.square(
                       dimension: 20,
                       child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.add),
-              label: Text(importing ? 'Importing…' : 'Import ZIP'),
+              label: Text(importing ? 'Importing…' : 'Add project'),
             ),
       body: loading
           ? const Center(

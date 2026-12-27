@@ -13,7 +13,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 internal class GitSmoke(private val context: Context, private val manager: Manager, private val project: String) {
-    private val root = File(context.filesDir, "nodehost/projects/$project/source")
+    private val root = File(context.filesDir, "nodehost/projects/$project/source").canonicalFile
     private val proof = mutableListOf<String>()
 
     fun run(network: Boolean, cancelUrl: String? = null): String {
@@ -123,12 +123,14 @@ internal class GitSmoke(private val context: Context, private val manager: Manag
         if (network) {
             val shallow = runJob("clone", mapOf("url" to "https://github.com/expressjs/express.git", "depth" to 1))
             val inspection = map(shallow["result"])
+            check(rows(query("clone.pending", projectId = null)).any { it["inspectionId"] == inspection["inspectionId"] })
             val import = query("clone.commit", mapOf("inspectionId" to inspection["inspectionId"],
                 "config" to mapOf("name" to "Disposable GitHub Express test", "port" to 19503,
                     "entryPath" to "index.js", "host" to "127.0.0.1")), null) as String
             try {
                 val imported = File(context.filesDir, "nodehost/projects/$import/source")
                 check(imported.resolve(".git/shallow").isFile)
+                check(rows(query("clone.pending", projectId = null)).none { it["inspectionId"] == inspection["inspectionId"] })
                 check(map(query("status", emptyMap(), import))["dirty"] == false)
                 runJob("fetch", mapOf("remote" to "origin"), "COMPLETED", import)
                 proof += "managed clone/import/fetch"

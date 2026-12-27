@@ -98,7 +98,14 @@ internal class GitManager(
             "credentials.list" -> complete(Result.success(credentials.list(args["url"])))
             "credentials.remove" -> complete(Result.success(credentials.remove(args)))
             "clone", "empty" -> enqueue(method, null, args, complete)
-            "clone.inspect" -> async(complete) { stagedMetadata(staged(args), args["workingDirectory"]) }
+            "clone.pending" -> complete(Result.success(dao.history(null).asSequence()
+                .filter { it.state == "COMPLETED" && File(staging, "${it.id}/ready").isFile && File(staging, "${it.id}/source").isDirectory }
+                .map { row -> mapOf("inspectionId" to row.id, "reference" to JSONObject(row.record).optString("reference"),
+                    "startedAt" to row.startedAt, "operation" to JSONObject(row.record).optString("operation")) }.toList()))
+            "clone.inspect" -> {
+                val stage = staged(args)
+                async(complete) { stagedMetadata(stage, args["workingDirectory"]) }
+            }
             "clone.commit" -> {
                 val stage = staged(args)
                 val settings = args["config"] as? Map<*, *> ?: gitError("GIT_ARGUMENT_INVALID", "Configure the imported project.")
@@ -211,7 +218,10 @@ internal class GitManager(
                         """.trimIndent() + "\n")
                     }
                     job.control.check()
-                    stagedMetadata(stage, args["workingDirectory"]) + ("origin" to job.reference)
+                    val metadata = stagedMetadata(stage, args["workingDirectory"]) + ("origin" to job.reference)
+                    job.control.check()
+                    File(stage, "ready").writeText(metadata["workingDirectory"].toString())
+                    metadata
                 } catch (failure: Exception) {
                     ProjectPathResolver.deleteTree(stage)
                     throw failure
@@ -232,8 +242,16 @@ internal class GitManager(
         supervisor.execute {
             job.previous = old
             job.head = head
-            val failure = outcome.exceptionOrNull()
             val project = job.project
+            val cancelledImport = project == null && job.control.cancelled && outcome.isSuccess
+            if (cancelledImport) {
+                worker.execute {
+                    runCatching { ProjectPathResolver.deleteTree(File(staging, job.id)) }
+                    supervisor.execute { finish(job, GitFailure("GIT_OPERATION_CANCELLED", "Git operation cancelled.")) }
+                }
+                return@execute
+            }
+            val failure = outcome.exceptionOrNull()
             if (project != null && job.worktree && before.isNotEmpty()) {
                 runCatching { lifecycle.reconcile(project, before) }
                 events.emit("file.modified", project, payload = mapOf("paths" to emptyList<String>(), "truncated" to true))
@@ -345,14 +363,16 @@ internal class GitManager(
         val id = args.string("inspectionId", 36)
         val valid = runCatching { UUID.fromString(id).toString() }.getOrNull() == id
         val path = File(staging, id)
-        if (!valid || !File(path, "source").isDirectory || path.canonicalFile != path.absoluteFile || id in jobs)
+        if (!valid || !File(path, "source").isDirectory || path.canonicalFile != path.absoluteFile ||
+            !File(path, "ready").isFile || dao.job(id)?.state != "COMPLETED" || id in jobs)
             gitError("GIT_REPOSITORY_NOT_FOUND", "The staged import is unavailable.")
         return path
     }
 
     private fun stagedMetadata(stage: File, requested: Any?): Map<String, Any?> {
         val source = File(stage, "source")
-        val working = if (requested == null || requested == "." || requested == "") "." else GitPolicy.path(requested)
+        val setting = requested ?: File(stage, "ready").takeIf { it.isFile }?.readText()
+        val working = if (setting == null || setting == "." || setting == "") "." else GitPolicy.path(setting)
         val directory = if (working == ".") source else Importer.entry(source, working)
         val manifest = File(directory, "package.json")
         val content = if (manifest.isFile) Importer.inspectSource(directory) else mapOf(
@@ -427,12 +447,16 @@ internal class GitManager(
     private fun recover() {
         if (recovered) return
         recovered = true
-        for (row in dao.interrupted()) {
+        val interrupted = dao.interrupted()
+        for (row in interrupted) {
             val record = JSONObject(row.record).put("state", "INTERRUPTED").put("completedAt", System.currentTimeMillis())
                 .put("message", "NodeHost stopped while this Git operation was active.")
             dao.save(row.copy(state = "INTERRUPTED", record = record.toString()))
         }
         worker.execute {
+            for (row in interrupted.filter { it.projectId == null }) {
+                runCatching { ProjectPathResolver.deleteTree(File(staging, row.id)) }
+            }
             val cutoff = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(12)
             staging.listFiles().orEmpty().filter { it.lastModified() < cutoff }
                 .forEach { runCatching { ProjectPathResolver.deleteTree(it) } }

@@ -9,6 +9,8 @@ import '../../platform.dart';
 import '../terminal/terminal_screen.dart';
 import '../code_editor/editor_screen.dart';
 import '../package_manager/package_manager_screen.dart';
+import '../source_control/git_api.dart';
+import '../source_control/source_control_screen.dart';
 import 'file_dialogs.dart';
 import 'file_preview.dart';
 import 'file_recovery.dart';
@@ -30,6 +32,9 @@ class _FileExplorerState extends State<FileExplorer> {
   final query = TextEditingController();
   final scroll = ScrollController();
   List<FileEntry> entries = [];
+  late final git = GitApi(api.id);
+  bool repository = false;
+  Map<String, String> gitBadges = {};
   String directory = '', sort = 'name';
   String? failure, jobId, jobLabel;
   Map<String, dynamic>? progress;
@@ -67,6 +72,8 @@ class _FileExplorerState extends State<FileExplorer> {
           'file.deleted',
           'file.moved',
           'file.renamed',
+          'git.repositoryChanged',
+          'package.manifestChanged',
           'snapshot.required'
         }.contains(type)) {
       delay?.cancel();
@@ -110,6 +117,7 @@ class _FileExplorerState extends State<FileExplorer> {
       });
       if (!mounted || ticket != request) return;
       final rows = NodeHost.maps(response['entries']).map(FileEntry.new);
+      if (!append) unawaited(loadGit(ticket));
       setState(() {
         entries = append ? [...entries, ...rows] : rows.toList();
         more = response['hasMore'] == true;
@@ -120,6 +128,45 @@ class _FileExplorerState extends State<FileExplorer> {
     } finally {
       if (mounted && ticket == request) setState(() => loading = false);
     }
+  }
+
+  Future<void> loadGit(int ticket) async {
+    try {
+      final state = await git.read('status', {
+        'ignored': hidden,
+        'limit': 500,
+        if (directory.isNotEmpty) ...{'path': directory, 'directory': true},
+      });
+      if (!mounted || ticket != request) return;
+      final badges = <String, String>{};
+      for (final row in NodeHost.maps(state['changes'] ?? [])) {
+        final path = row['path'] as String;
+        badges[path] = switch (row['kind']) {
+          'ignored' => 'Ignored',
+          'conflict' => 'Git conflict',
+          'untracked' => 'Git untracked',
+          _ => 'Git ${row['index']}/${row['worktree']}',
+        };
+        final parts = path.split('/');
+        for (var index = 1; index < parts.length; index++) {
+          final parent = parts.take(index).join('/');
+          if (row['kind'] != 'ignored')
+            badges.putIfAbsent(parent, () => 'Git changes');
+        }
+      }
+      setState(() {
+        repository = state['initialized'] == true;
+        gitBadges = badges;
+      });
+    } catch (_) {
+      if (mounted && ticket == request) setState(() => gitBadges = {});
+    }
+  }
+
+  Future<void> sourceControl([String? path]) async {
+    await gitPage<void>(
+        context, SourceControlScreen(project: project, path: path));
+    await load();
   }
 
   void navigate(String path) {
@@ -378,6 +425,8 @@ class _FileExplorerState extends State<FileExplorer> {
 
   Future<void> entryAction(FileEntry entry, String action) async {
     switch (action) {
+      case 'gitFile':
+        await sourceControl(entry.path);
       case 'terminalHere':
         await openTerminal(context,
             project: project, type: 'PROJECT_SHELL', directory: entry.path);
@@ -438,6 +487,9 @@ class _FileExplorerState extends State<FileExplorer> {
   }
 
   List<PopupMenuEntry<String>> actions(FileEntry entry) => [
+        if (repository && entry.type == 'file')
+          const PopupMenuItem(
+              value: 'gitFile', child: Text('File source control')),
         if (entry.directory && entry.type != 'link')
           const PopupMenuItem(
               value: 'terminalHere', child: Text('Open Terminal Here')),
@@ -510,6 +562,7 @@ class _FileExplorerState extends State<FileExplorer> {
       if (entry.modified != null)
         MaterialLocalizations.of(context)
             .formatShortDate(entry.modified!.toLocal()),
+      if (gitBadges[entry.path] case final String badge) badge,
     ].join(' · ');
     return GestureDetector(
       onLongPressStart: (details) => showContext(entry, details.globalPosition),
@@ -527,6 +580,8 @@ class _FileExplorerState extends State<FileExplorer> {
 
   Future<void> overflow(String item) async {
     switch (item) {
+      case 'git':
+        await sourceControl();
       case 'terminalProject':
         await openTerminal(context, project: project, type: 'PROJECT_SHELL');
       case 'terminalHere':
@@ -641,6 +696,7 @@ class _FileExplorerState extends State<FileExplorer> {
                   value: 'content', child: Text('Search project content')),
               const PopupMenuItem(
                   value: 'packages', child: Text('Package manager')),
+              const PopupMenuItem(value: 'git', child: Text('Source Control')),
               const PopupMenuItem(value: 'trash', child: Text('Project trash')),
               if (!{'STOPPED', 'FAILED'}.contains(project['state']))
                 const PopupMenuItem(

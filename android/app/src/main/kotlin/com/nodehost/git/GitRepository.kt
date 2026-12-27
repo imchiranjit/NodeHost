@@ -22,8 +22,13 @@ internal class GitRepository(
         return GitPolicy.configuration(parsed.require().records())
     }
 
-    fun config(): Map<String, String> = readConfig(GitPolicy.metadata(root)
-        ?: gitError("GIT_REPOSITORY_NOT_FOUND", "Initialize Git in this project first."))
+    private var configuration: Map<String, String>? = null
+
+    fun config(refresh: Boolean = false): Map<String, String> {
+        if (!refresh) configuration?.let { return it }
+        return readConfig(GitPolicy.metadata(root)
+            ?: gitError("GIT_REPOSITORY_NOT_FOUND", "Initialize Git in this project first.")).also { configuration = it }
+    }
 
     fun head(): String? = cmd("rev-parse", "--verify", "-q", "HEAD").require(1).let {
         if (it.exit == 0) GitPolicy.revision(it.text().trim()) else null
@@ -126,8 +131,8 @@ internal class GitRepository(
 
     private fun setIdentity(args: Map<*, *>): Any {
         val (name, email) = author(args)
-        cmd("config", "--local", "user.name", name).require()
-        cmd("config", "--local", "user.email", email).require()
+        cmd("config", "set", "--local", "--", "user.name", name).require()
+        cmd("config", "set", "--local", "--", "user.email", email).require()
         return mapOf("name" to name, "email" to email)
     }
 
@@ -357,7 +362,7 @@ internal class GitRepository(
             }
         }
         cmd(*command.toTypedArray()).require()
-        return remotes(config())
+        return remotes(config(refresh = true))
     }
 
     private data class Tracking(val remote: String, val branch: String, val destination: String)

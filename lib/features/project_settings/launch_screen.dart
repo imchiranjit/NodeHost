@@ -4,9 +4,12 @@ import '../../core/ui.dart';
 
 class LaunchScreen extends StatefulWidget {
   const LaunchScreen(
-      {super.key, required this.project, this.importing = false});
+      {super.key,
+      required this.project,
+      this.importing = false,
+      this.installInitially = true});
   final Map<String, dynamic> project;
-  final bool importing;
+  final bool importing, installInitially;
 
   @override
   State<LaunchScreen> createState() => _LaunchScreenState();
@@ -17,7 +20,8 @@ class _LaunchScreenState extends State<LaunchScreen> {
   final fields = <String, TextEditingController>{};
   late String host, mode;
   late bool trustScripts;
-  bool trusted = false, install = true;
+  bool trusted = false;
+  late bool install = widget.installInitially;
 
   @override
   void initState() {
